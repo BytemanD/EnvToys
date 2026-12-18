@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">EnvToys symbol — 16px simplified cut</title>
+  <g id="symbol" fill="#1C1B29" fill-rule="evenodd">
+    <path d="M76 36 H180 A40 40 0 0 1 220 76 V180 A40 40 0 0 1 180 220 H76 A40 40 0 0 1 36 180 V76 A40 40 0 0 1 76 36 Z M85 62 H171 A15 15 0 0 1 186 77 V77 A15 15 0 0 1 171 92 H85 A15 15 0 0 1 70 77 V77 A15 15 0 0 1 85 62 Z M103 113 H153 A15 15 0 0 1 168 128 V128 A15 15 0 0 1 153 143 H103 A15 15 0 0 1 88 128 V128 A15 15 0 0 1 103 113 Z M85 164 H171 A15 15 0 0 1 186 179 V179 A15 15 0 0 1 171 194 H85 A15 15 0 0 1 70 179 V179 A15 15 0 0 1 85 164 Z"/>
+  </g>
+</svg>

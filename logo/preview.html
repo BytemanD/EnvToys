@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EnvToys · 标识预览板</title>
+<style>
+  :root {
+    --ink: #1C1B29;
+    --accent: #7C6CFF;
+    --dark: #15141F;
+    --paper: #f5f6f8;
+    --card: #ffffff;
+    --line: #e6e8ec;
+    --muted: #6b7280;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+    background: var(--paper); color: var(--ink); padding: 48px 24px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; }
+  header { margin-bottom: 36px; }
+  header h1 { font-size: 30px; font-weight: 700; letter-spacing: -0.02em; }
+  header p { margin-top: 8px; color: var(--muted); font-size: 15px; }
+  .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 24px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 20px;
+    padding: 28px; display: flex; flex-direction: column; gap: 18px;
+  }
+  .card.dark { background: var(--dark); border-color: var(--dark); }
+  .card h2 { font-size: 13px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+  .card.dark h2 { color: #9aa4b2; }
+  .stage { display: flex; align-items: center; justify-content: center; gap: 20px; flex: 1; min-height: 150px; }
+  .stage svg { width: 100%; height: auto; }
+  .lockup-stage svg { max-width: 420px; }
+  .row { display: flex; align-items: center; justify-content: center; gap: 22px; flex-wrap: wrap; }
+  .chip { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .chip .box { width: 96px; height: 96px; border-radius: 18px; display: flex; align-items: center; justify-content: center; }
+  .chip .box.light { background: #f0f1f4; }
+  .chip .box.deep { background: var(--dark); }
+  .chip .box svg { width: 64px; height: 64px; }
+  .chip span { font-size: 12px; color: var(--muted); }
+  .ladder { display: flex; align-items: flex-end; gap: 28px; justify-content: center; }
+  .ladder .step { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .ladder .step .box64 { width: 64px; height: 64px; }
+  .ladder .step .box32 { width: 32px; height: 32px; }
+  .ladder .step .box16 { width: 16px; height: 16px; }
+  .ladder .step svg { width: 100%; height: 100%; }
+  .ladder .step small { font-size: 12px; color: var(--muted); }
+  .swatches { display: flex; gap: 18px; flex-wrap: wrap; }
+  .swatch { flex: 1; min-width: 150px; border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+  .swatch .color { height: 84px; }
+  .swatch .meta { padding: 14px 16px; }
+  .swatch .meta b { font-size: 14px; }
+  .swatch .meta p { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .swatch .meta code { font-size: 12px; }
+  .app-icon svg { width: 140px; height: 140px; }
+  .full { grid-column: 1 / -1; }
+  footer { margin-top: 36px; color: var(--muted); font-size: 13px; line-height: 1.8; }
+  footer code { background: #eceef1; border-radius: 5px; padding: 1px 5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <h1>EnvToys · 标识预览板</h1>
+    <p>方案 A — 操作台面板：把散落的 Python 环境、包管理、数据库服务收拢进同一个可视化操作台。主色靛紫，字标为转曲矢量路径。</p>
+  </header>
+
+  <div class="grid">
+
+    <section class="card">
+      <h2>主锁定组合 · 浅色背景</h2>
+      <div class="stage lockup-stage"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 256" width="720" height="256" role="img" aria-labelledby="title">
+  <title id="title">EnvToys horizontal lockup</title>
+  <g id="symbol" fill="#1C1B29" fill-rule="evenodd" transform="translate(36,32) scale(0.75)">
+    <path d="M76 36 H180 A40 40 0 0 1 220 76 V180 A40 40 0 0 1 180 220 H76 A40 40 0 0 1 36 180 V76 A40 40 0 0 1 76 36 Z M81 64 H175 A13 13 0 0 1 188 77 V77 A13 13 0 0 1 175 90 H81 A13 13 0 0 1 68 77 V77 A13 13 0 0 1 81 64 Z M97 115 H159 A13 13 0 0 1 172 128 V128 A13 13 0 0 1 159 141 H97 A13 13 0 0 1 84 128 V128 A13 13 0 0 1 97 115 Z M81 166 H175 A13 13 0 0 1 188 179 V179 A13 13 0 0 1 175 192 H81 A13 13 0 0 1 68 179 V179 A13 13 0 0 1 81 166 Z"/>
+  </g>
+  <g id="wordmark" fill="#1C1B29">
+    <g transform="translate(240,164) scale(0.104,-0.104)">
+      <path transform="translate(0.00,0)" d="M86 0V700H509V642H150V380H481V322H150V58H513V0Z"/>
+      <path transform="translate(585.00,0)" d="M88 0V486H146V396H158Q176 435 217.0 465.5Q258 496 336 496Q389 496 433.0 474.0Q477 452 503.5 407.5Q530 363 530 296V0H470V292Q470 372 430.0 407.0Q390 442 323 442Q248 442 198.0 392.5Q148 343 148 243V0Z"/>
+      <path transform="translate(1215.00,0)" d="M220 0 38 486H102L262 46H274L434 486H498L316 0Z"/>
+      <path transform="translate(1769.00,0)" d="M262 0V642H28V700H560V642H326V0Z"/>
+      <path transform="translate(2375.00,0)" d="M310 -14Q236 -14 180.5 17.5Q125 49 94.5 105.5Q64 162 64 237V249Q64 324 94.5 380.5Q125 437 180.5 468.5Q236 500 310 500Q384 500 439.5 468.5Q495 437 525.5 380.5Q556 324 556 249V237Q556 162 525.5 105.5Q495 49 439.5 17.5Q384 -14 310 -14ZM310 40Q396 40 446.0 94.5Q496 149 496 239V247Q496 337 446.0 391.5Q396 446 310 446Q225 446 174.5 391.5Q124 337 124 247V239Q124 149 174.5 94.5Q225 40 310 40Z"/>
+      <path transform="translate(3013.00,0)" d="M149 -200V-146H433Q463 -146 463 -116V84H451Q439 60 417.5 38.5Q396 17 361.5 3.5Q327 -10 275 -10Q223 -10 178.5 12.0Q134 34 107.5 78.0Q81 122 81 189V486H141V193Q141 114 181.0 79.0Q221 44 288 44Q363 44 413.0 93.0Q463 142 463 242V486H523V-124Q523 -160 503.5 -180.0Q484 -200 445 -200Z"/>
+      <path transform="translate(3642.00,0)" d="M281 -14Q193 -14 130.5 28.0Q68 70 54 167L113 178Q121 125 145.5 94.5Q170 64 205.5 51.0Q241 38 281 38Q341 38 377.5 62.5Q414 87 414 130Q414 174 379.5 191.0Q345 208 288 218L242 226Q196 234 159.0 250.5Q122 267 100.5 295.0Q79 323 79 365Q79 428 128.5 464.0Q178 500 260 500Q343 500 393.5 462.5Q444 425 457 354L401 342Q391 400 353.5 424.0Q316 448 260 448Q205 448 172.0 427.0Q139 406 139 365Q139 325 169.0 306.5Q199 288 251 279L297 271Q347 263 387.0 247.5Q427 232 450.5 204.0Q474 176 474 130Q474 61 422.0 23.5Q370 -14 281 -14Z"/>
+    </g>
+  </g>
+</svg>
+</div>
+    </section>
+
+    <section class="card dark">
+      <h2>反白组合 · 深色背景</h2>
+      <div class="stage lockup-stage"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 256" width="720" height="256" role="img" aria-labelledby="title">
+  <title id="title">EnvToys horizontal lockup — reversed on dark</title>
+  <g id="symbol" fill="#FFFFFF" fill-rule="evenodd" transform="translate(36,32) scale(0.75)">
+    <path d="M76 36 H180 A40 40 0 0 1 220 76 V180 A40 40 0 0 1 180 220 H76 A40 40 0 0 1 36 180 V76 A40 40 0 0 1 76 36 Z M81 64 H175 A13 13 0 0 1 188 77 V77 A13 13 0 0 1 175 90 H81 A13 13 0 0 1 68 77 V77 A13 13 0 0 1 81 64 Z M97 115 H159 A13 13 0 0 1 172 128 V128 A13 13 0 0 1 159 141 H97 A13 13 0 0 1 84 128 V128 A13 13 0 0 1 97 115 Z M81 166 H175 A13 13 0 0 1 188 179 V179 A13 13 0 0 1 175 192 H81 A13 13 0 0 1 68 179 V179 A13 13 0 0 1 81 166 Z"/>
+  </g>
+  <g id="wordmark" fill="#FFFFFF">
+    <g transform="translate(240,164) scale(0.104,-0.104)">
+      <path transform="translate(0.00,0)" d="M86 0V700H509V642H150V380H481V322H150V58H513V0Z"/>
+      <path transform="translate(585.00,0)" d="M88 0V486H146V396H158Q176 435 217.0 465.5Q258 496 336 496Q389 496 433.0 474.0Q477 452 503.5 407.5Q530 363 530 296V0H470V292Q470 372 430.0 407.0Q390 442 323 442Q248 442 198.0 392.5Q148 343 148 243V0Z"/>
+      <path transform="translate(1215.00,0)" d="M220 0 38 486H102L262 46H274L434 486H498L316 0Z"/>
+      <path transform="translate(1769.00,0)" d="M262 0V642H28V700H560V642H326V0Z"/>
+      <path transform="translate(2375.00,0)" d="M310 -14Q236 -14 180.5 17.5Q125 49 94.5 105.5Q64 162 64 237V249Q64 324 94.5 380.5Q125 437 180.5 468.5Q236 500 310 500Q384 500 439.5 468.5Q495 437 525.5 380.5Q556 324 556 249V237Q556 162 525.5 105.5Q495 49 439.5 17.5Q384 -14 310 -14ZM310 40Q396 40 446.0 94.5Q496 149 496 239V247Q496 337 446.0 391.5Q396 446 310 446Q225 446 174.5 391.5Q124 337 124 247V239Q124 149 174.5 94.5Q225 40 310 40Z"/>
+      <path transform="translate(3013.00,0)" d="M149 -200V-146H433Q463 -146 463 -116V84H451Q439 60 417.5 38.5Q396 17 361.5 3.5Q327 -10 275 -10Q223 -10 178.5 12.0Q134 34 107.5 78.0Q81 122 81 189V486H141V193Q141 114 181.0 79.0Q221 44 288 44Q363 44 413.0 93.0Q463 142 463 242V486H523V-124Q523 -160 503.5 -180.0Q484 -200 445 -200Z"/>
+      <path transform="translate(3642.00,0)" d="M281 -14Q193 -14 130.5 28.0Q68 70 54 167L113 178Q121 125 145.5 94.5Q170 64 205.5 51.0Q241 38 281 38Q341 38 377.5 62.5Q414 87 414 130Q414 174 379.5 191.0Q345 208 288 218L242 226Q196 234 159.0 250.5Q122 267 100.5 295.0Q79 323 79 365Q79 428 128.5 464.0Q178 500 260 500Q343 500 393.5 462.5Q444 425 457 354L401 342Q391 400 353.5 424.0Q316 448 260 448Q205 448 172.0 427.0Q139 406 139 365Q139 325 169.0 306.5Q199 288 251 279L297 271Q347 263 387.0 247.5Q427 232 450.5 204.0Q474 176 474 130Q474 61 422.0 23.5Q370 -14 281 -14Z"/>
+    </g>
+  </g>
+</svg>
+</div>
+    </section>
+
+    <section class="card">
+      <h2>符号变体</h2>
+      <div class="row">
+        <div class="chip"><div class="box light"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">EnvToys symbol — Ink console tile</title>
+  <g id="symbol" fill="#1C1B29" fill-rule="evenodd">
+    <path d="M76 36 H180 A40 40 0 0 1 220 76 V180 A40 40 0 0 1 180 220 H76 A40 40 0 0 1 36 180 V76 A40 40 0 0 1 76 36 Z M81 64 H175 A13 13 0 0 1 188 77 V77 A13 13 0 0 1 175 90 H81 A13 13 0 0 1 68 77 V77 A13 13 0 0 1 81 64 Z M97 115 H159 A13 13 0 0 1 172 128 V128 A13 13 0 0 1 159 141 H97 A13 13 0 0 1 84 128 V128 A13 13 0 0 1 97 115 Z M81 166 H175 A13 13 0 0 1 188 179 V179 A13 13 0 0 1 175 192 H81 A13 13 0 0 1 68 179 V179 A13 13 0 0 1 81 166 Z"/>
+  </g>
+</svg>
+</div><span>主色 Ink</span></div>
+        <div class="chip"><div class="box light"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">EnvToys symbol — Iris console tile</title>
+  <g id="symbol" fill="#7C6CFF" fill-rule="evenodd">
+    <path d="M76 36 H180 A40 40 0 0 1 220 76 V180 A40 40 0 0 1 180 220 H76 A40 40 0 0 1 36 180 V76 A40 40 0 0 1 76 36 Z M81 64 H175 A13 13 0 0 1 188 77 V77 A13 13 0 0 1 175 90 H81 A13 13 0 0 1 68 77 V77 A13 13 0 0 1 81 64 Z M97 115 H159 A13 13 0 0 1 172 128 V128 A13 13 0 0 1 159 141 H97 A13 13 0 0 1 84 128 V128 A13 13 0 0 1 97 115 Z M81 166 H175 A13 13 0 0 1 188 179 V179 A13 13 0 0 1 175 192 H81 A13 13 0 0 1 68 179 V179 A13 13 0 0 1 81 166 Z"/>
+  </g>
+</svg>
+</div><span>品牌紫 Iris</span></div>
+        <div class="chip"><div class="box light"><svg fill="#000000" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">EnvToys symbol — Ink console tile</title>
+  <g id="symbol" fill="#000000" fill-rule="evenodd">
+    <path d="M76 36 H180 A40 40 0 0 1 220 76 V180 A40 40 0 0 1 180 220 H76 A40 40 0 0 1 36 180 V76 A40 40 0 0 1 76 36 Z M81 64 H175 A13 13 0 0 1 188 77 V77 A13 13 0 0 1 175 90 H81 A13 13 0 0 1 68 77 V77 A13 13 0 0 1 81 64 Z M97 115 H159 A13 13 0 0 1 172 128 V128 A13 13 0 0 1 159 141 H97 A13 13 0 0 1 84 128 V128 A13 13 0 0 1 97 115 Z M81 166 H175 A13 13 0 0 1 188 179 V179 A13 13 0 0 1 175 192 H81 A13 13 0 0 1 68 179 V179 A13 13 0 0 1 81 166 Z"/>
+  </g>
+</svg>
+</div><span>单色黑</span></div>
+        <div class="chip"><div class="box deep"><svg fill="#ffffff" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">EnvToys symbol — Ink console tile</title>
+  <g id="symbol" fill="#ffffff" fill-rule="evenodd">
+    <path d="M76 36 H180 A40 40 0 0 1 220 76 V180 A40 40 0 0 1 180 220 H76 A40 40 0 0 1 36 180 V76 A40 40 0 0 1 76 36 Z M81 64 H175 A13 13 0 0 1 188 77 V77 A13 13 0 0 1 175 90 H81 A13 13 0 0 1 68 77 V77 A13 13 0 0 1 81 64 Z M97 115 H159 A13 13 0 0 1 172 128 V128 A13 13 0 0 1 159 141 H97 A13 13 0 0 1 84 128 V128 A13 13 0 0 1 97 115 Z M81 166 H175 A13 13 0 0 1 188 179 V179 A13 13 0 0 1 175 192 H81 A13 13 0 0 1 68 179 V179 A13 13 0 0 1 81 166 Z"/>
+  </g>
+</svg>
+</div><span>反白白</span></div>
+        <div class="chip"><div class="box light"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">EnvToys symbol — small-size cut</title>
+  <g id="symbol" fill="#1C1B29" fill-rule="evenodd">
+    <path d="M76 36 H180 A40 40 0 0 1 220 76 V180 A40 40 0 0 1 180 220 H76 A40 40 0 0 1 36 180 V76 A40 40 0 0 1 76 36 Z M81 64 H175 A13 13 0 0 1 188 77 V77 A13 13 0 0 1 175 90 H81 A13 13 0 0 1 68 77 V77 A13 13 0 0 1 81 64 Z M97 115 H159 A13 13 0 0 1 172 128 V128 A13 13 0 0 1 159 141 H97 A13 13 0 0 1 84 128 V128 A13 13 0 0 1 97 115 Z M81 166 H175 A13 13 0 0 1 188 179 V179 A13 13 0 0 1 175 192 H81 A13 13 0 0 1 68 179 V179 A13 13 0 0 1 81 166 Z"/>
+  </g>
+</svg>
+</div><span>小尺寸精简</span></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>尺寸阶梯 · 64 / 32 / 16 px</h2>
+      <div class="ladder">
+        <div class="step"><div class="box64"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">EnvToys symbol — Ink console tile</title>
+  <g id="symbol" fill="#1C1B29" fill-rule="evenodd">
+    <path d="M76 36 H180 A40 40 0 0 1 220 76 V180 A40 40 0 0 1 180 220 H76 A40 40 0 0 1 36 180 V76 A40 40 0 0 1 76 36 Z M81 64 H175 A13 13 0 0 1 188 77 V77 A13 13 0 0 1 175 90 H81 A13 13 0 0 1 68 77 V77 A13 13 0 0 1 81 64 Z M97 115 H159 A13 13 0 0 1 172 128 V128 A13 13 0 0 1 159 141 H97 A13 13 0 0 1 84 128 V128 A13 13 0 0 1 97 115 Z M81 166 H175 A13 13 0 0 1 188 179 V179 A13 13 0 0 1 175 192 H81 A13 13 0 0 1 68 179 V179 A13 13 0 0 1 81 166 Z"/>
+  </g>
+</svg>
+</div><small>64 px</small></div>
+        <div class="step"><div class="box32"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">EnvToys symbol — small-size cut</title>
+  <g id="symbol" fill="#1C1B29" fill-rule="evenodd">
+    <path d="M76 36 H180 A40 40 0 0 1 220 76 V180 A40 40 0 0 1 180 220 H76 A40 40 0 0 1 36 180 V76 A40 40 0 0 1 76 36 Z M81 64 H175 A13 13 0 0 1 188 77 V77 A13 13 0 0 1 175 90 H81 A13 13 0 0 1 68 77 V77 A13 13 0 0 1 81 64 Z M97 115 H159 A13 13 0 0 1 172 128 V128 A13 13 0 0 1 159 141 H97 A13 13 0 0 1 84 128 V128 A13 13 0 0 1 97 115 Z M81 166 H175 A13 13 0 0 1 188 179 V179 A13 13 0 0 1 175 192 H81 A13 13 0 0 1 68 179 V179 A13 13 0 0 1 81 166 Z"/>
+  </g>
+</svg>
+</div><small>32 px</small></div>
+        <div class="step"><div class="box16"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">EnvToys symbol — 16px simplified cut</title>
+  <g id="symbol" fill="#1C1B29" fill-rule="evenodd">
+    <path d="M76 36 H180 A40 40 0 0 1 220 76 V180 A40 40 0 0 1 180 220 H76 A40 40 0 0 1 36 180 V76 A40 40 0 0 1 76 36 Z M85 62 H171 A15 15 0 0 1 186 77 V77 A15 15 0 0 1 171 92 H85 A15 15 0 0 1 70 77 V77 A15 15 0 0 1 85 62 Z M103 113 H153 A15 15 0 0 1 168 128 V128 A15 15 0 0 1 153 143 H103 A15 15 0 0 1 88 128 V128 A15 15 0 0 1 103 113 Z M85 164 H171 A15 15 0 0 1 186 179 V179 A15 15 0 0 1 171 194 H85 A15 15 0 0 1 70 179 V179 A15 15 0 0 1 85 164 Z"/>
+  </g>
+</svg>
+</div><small>16 px</small></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>竖排组合</h2>
+      <div class="stage"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 384" width="512" height="384" role="img" aria-labelledby="title">
+  <title id="title">EnvToys stacked lockup</title>
+  <g id="symbol" fill="#1C1B29" fill-rule="evenodd" transform="translate(170,28) scale(0.72)">
+    <path d="M76 36 H180 A40 40 0 0 1 220 76 V180 A40 40 0 0 1 180 220 H76 A40 40 0 0 1 36 180 V76 A40 40 0 0 1 76 36 Z M81 64 H175 A13 13 0 0 1 188 77 V77 A13 13 0 0 1 175 90 H81 A13 13 0 0 1 68 77 V77 A13 13 0 0 1 81 64 Z M97 115 H159 A13 13 0 0 1 172 128 V128 A13 13 0 0 1 159 141 H97 A13 13 0 0 1 84 128 V128 A13 13 0 0 1 97 115 Z M81 166 H175 A13 13 0 0 1 188 179 V179 A13 13 0 0 1 175 192 H81 A13 13 0 0 1 68 179 V179 A13 13 0 0 1 81 166 Z"/>
+  </g>
+  <g id="wordmark" fill="#1C1B29">
+    <g transform="translate(5.8,306) scale(0.12,-0.12)">
+      <path transform="translate(0.00,0)" d="M86 0V700H509V642H150V380H481V322H150V58H513V0Z"/>
+      <path transform="translate(585.00,0)" d="M88 0V486H146V396H158Q176 435 217.0 465.5Q258 496 336 496Q389 496 433.0 474.0Q477 452 503.5 407.5Q530 363 530 296V0H470V292Q470 372 430.0 407.0Q390 442 323 442Q248 442 198.0 392.5Q148 343 148 243V0Z"/>
+      <path transform="translate(1215.00,0)" d="M220 0 38 486H102L262 46H274L434 486H498L316 0Z"/>
+      <path transform="translate(1769.00,0)" d="M262 0V642H28V700H560V642H326V0Z"/>
+      <path transform="translate(2375.00,0)" d="M310 -14Q236 -14 180.5 17.5Q125 49 94.5 105.5Q64 162 64 237V249Q64 324 94.5 380.5Q125 437 180.5 468.5Q236 500 310 500Q384 500 439.5 468.5Q495 437 525.5 380.5Q556 324 556 249V237Q556 162 525.5 105.5Q495 49 439.5 17.5Q384 -14 310 -14ZM310 40Q396 40 446.0 94.5Q496 149 496 239V247Q496 337 446.0 391.5Q396 446 310 446Q225 446 174.5 391.5Q124 337 124 247V239Q124 149 174.5 94.5Q225 40 310 40Z"/>
+      <path transform="translate(3013.00,0)" d="M149 -200V-146H433Q463 -146 463 -116V84H451Q439 60 417.5 38.5Q396 17 361.5 3.5Q327 -10 275 -10Q223 -10 178.5 12.0Q134 34 107.5 78.0Q81 122 81 189V486H141V193Q141 114 181.0 79.0Q221 44 288 44Q363 44 413.0 93.0Q463 142 463 242V486H523V-124Q523 -160 503.5 -180.0Q484 -200 445 -200Z"/>
+      <path transform="translate(3642.00,0)" d="M281 -14Q193 -14 130.5 28.0Q68 70 54 167L113 178Q121 125 145.5 94.5Q170 64 205.5 51.0Q241 38 281 38Q341 38 377.5 62.5Q414 87 414 130Q414 174 379.5 191.0Q345 208 288 218L242 226Q196 234 159.0 250.5Q122 267 100.5 295.0Q79 323 79 365Q79 428 128.5 464.0Q178 500 260 500Q343 500 393.5 462.5Q444 425 457 354L401 342Q391 400 353.5 424.0Q316 448 260 448Q205 448 172.0 427.0Q139 406 139 365Q139 325 169.0 306.5Q199 288 251 279L297 271Q347 263 387.0 247.5Q427 232 450.5 204.0Q474 176 474 130Q474 61 422.0 23.5Q370 -14 281 -14Z"/>
+    </g>
+  </g>
+</svg>
+</div>
+    </section>
+
+    <section class="card">
+      <h2>应用图标</h2>
+      <div class="stage app-icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">EnvToys app icon</title>
+  <rect width="256" height="256" rx="56" fill="#15141F"/>
+  <g id="symbol" fill="#7C6CFF" fill-rule="evenodd" transform="translate(25.6 25.6) scale(0.8)">
+    <path d="M76 36 H180 A40 40 0 0 1 220 76 V180 A40 40 0 0 1 180 220 H76 A40 40 0 0 1 36 180 V76 A40 40 0 0 1 76 36 Z M81 64 H175 A13 13 0 0 1 188 77 V77 A13 13 0 0 1 175 90 H81 A13 13 0 0 1 68 77 V77 A13 13 0 0 1 81 64 Z M97 115 H159 A13 13 0 0 1 172 128 V128 A13 13 0 0 1 159 141 H97 A13 13 0 0 1 84 128 V128 A13 13 0 0 1 97 115 Z M81 166 H175 A13 13 0 0 1 188 179 V179 A13 13 0 0 1 175 192 H81 A13 13 0 0 1 68 179 V179 A13 13 0 0 1 81 166 Z"/>
+  </g>
+</svg>
+</div>
+    </section>
+
+    <section class="card full">
+      <h2>色彩规范</h2>
+      <div class="swatches">
+        <div class="swatch">
+          <div class="color" style="background:#1C1B29"></div>
+          <div class="meta"><b>Ink 墨紫</b><p>主符号、字标</p><code>#1C1B29</code></div>
+        </div>
+        <div class="swatch">
+          <div class="color" style="background:#7C6CFF"></div>
+          <div class="meta"><b>Iris 靛紫</b><p>品牌强调色、图标标记、状态点缀</p><code>#7C6CFF</code></div>
+        </div>
+        <div class="swatch">
+          <div class="color" style="background:#15141F"></div>
+          <div class="meta"><b>Deep 深底</b><p>应用图标底、深色界面</p><code>#15141F</code></div>
+        </div>
+        <div class="swatch">
+          <div class="color" style="background:#f0f1f4;border-bottom:1px solid var(--line)"></div>
+          <div class="meta"><b>White 白</b><p>反白版本、镂空槽位</p><code>#FFFFFF</code></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card full">
+      <h2>纯字标</h2>
+      <div class="stage" style="min-height:100px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 550 128" width="550" height="128" role="img" aria-labelledby="title">
+  <title id="title">EnvToys wordmark</title>
+  <g id="wordmark" fill="#1C1B29">
+    <g transform="translate(0,92) scale(0.13,-0.13)">
+      <path transform="translate(0.00,0)" d="M86 0V700H509V642H150V380H481V322H150V58H513V0Z"/>
+      <path transform="translate(585.00,0)" d="M88 0V486H146V396H158Q176 435 217.0 465.5Q258 496 336 496Q389 496 433.0 474.0Q477 452 503.5 407.5Q530 363 530 296V0H470V292Q470 372 430.0 407.0Q390 442 323 442Q248 442 198.0 392.5Q148 343 148 243V0Z"/>
+      <path transform="translate(1215.00,0)" d="M220 0 38 486H102L262 46H274L434 486H498L316 0Z"/>
+      <path transform="translate(1769.00,0)" d="M262 0V642H28V700H560V642H326V0Z"/>
+      <path transform="translate(2375.00,0)" d="M310 -14Q236 -14 180.5 17.5Q125 49 94.5 105.5Q64 162 64 237V249Q64 324 94.5 380.5Q125 437 180.5 468.5Q236 500 310 500Q384 500 439.5 468.5Q495 437 525.5 380.5Q556 324 556 249V237Q556 162 525.5 105.5Q495 49 439.5 17.5Q384 -14 310 -14ZM310 40Q396 40 446.0 94.5Q496 149 496 239V247Q496 337 446.0 391.5Q396 446 310 446Q225 446 174.5 391.5Q124 337 124 247V239Q124 149 174.5 94.5Q225 40 310 40Z"/>
+      <path transform="translate(3013.00,0)" d="M149 -200V-146H433Q463 -146 463 -116V84H451Q439 60 417.5 38.5Q396 17 361.5 3.5Q327 -10 275 -10Q223 -10 178.5 12.0Q134 34 107.5 78.0Q81 122 81 189V486H141V193Q141 114 181.0 79.0Q221 44 288 44Q363 44 413.0 93.0Q463 142 463 242V486H523V-124Q523 -160 503.5 -180.0Q484 -200 445 -200Z"/>
+      <path transform="translate(3642.00,0)" d="M281 -14Q193 -14 130.5 28.0Q68 70 54 167L113 178Q121 125 145.5 94.5Q170 64 205.5 51.0Q241 38 281 38Q341 38 377.5 62.5Q414 87 414 130Q414 174 379.5 191.0Q345 208 288 218L242 226Q196 234 159.0 250.5Q122 267 100.5 295.0Q79 323 79 365Q79 428 128.5 464.0Q178 500 260 500Q343 500 393.5 462.5Q444 425 457 354L401 342Q391 400 353.5 424.0Q316 448 260 448Q205 448 172.0 427.0Q139 406 139 365Q139 325 169.0 306.5Q199 288 251 279L297 271Q347 263 387.0 247.5Q427 232 450.5 204.0Q474 176 474 130Q474 61 422.0 23.5Q370 -14 281 -14Z"/>
+    </g>
+  </g>
+</svg>
+</div>
+    </section>
+
+  </div>
+
+  <footer>
+    <p>几何：256 网格，圆角方形面板 rx40，三条等距槽位，长-短-长节奏（中槽内收），小尺寸沿用同一套槽位。<br>
+    字标已转曲为 SVG 矢量路径，自包含、不依赖外部字体，也无需在系统里安装字体。<br>
+    本页由 <code>build_preview.py</code> 从最终 SVG 自动生成；修改标识后重新运行 <code>build_logo.py</code> 与 <code>build_preview.py</code> 即可刷新。</p>
+  </footer>
+
+</div>
+</body>
+</html>
