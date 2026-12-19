@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 const APP_DIR_NAME: &str = "dev-infra";
 const UI_MODULES_FILE: &str = "ui-modules.json";
 const PIP_ENVS_FILE: &str = "pip-envs.json";
+const DB_FILE: &str = "envtoys.db";
 
 #[derive(Debug, Clone)]
 pub struct AppPaths {
@@ -39,10 +40,17 @@ impl AppPaths {
         self.config_dir.join(name)
     }
 
+    /// SQLite 数据库文件路径（环境列表、模块偏好、应用偏好统一落此文件）。
+    pub fn db_file(&self) -> PathBuf {
+        self.config_file(DB_FILE)
+    }
+
+    /// 旧版 JSON 备份路径（仅用于一次性兼容迁移）。
     pub fn module_prefs_file(&self) -> PathBuf {
         self.config_file(UI_MODULES_FILE)
     }
 
+    /// 旧版 JSON 备份路径（仅用于一次性兼容迁移）。
     pub fn pip_envs_file(&self) -> PathBuf {
         self.config_file(PIP_ENVS_FILE)
     }
@@ -102,6 +110,8 @@ mod tests {
         let paths = AppPaths::from_config_dir(root.join("nested"));
         assert!(paths.config_dir().is_dir());
         assert_eq!(paths.config_file("other.json"), paths.config_dir().join("other.json"));
+        assert_eq!(paths.db_file().file_name().unwrap(), "envtoys.db");
+        assert_eq!(paths.db_file().parent().unwrap(), paths.config_dir());
         assert_eq!(paths.module_prefs_file().file_name().unwrap(), "ui-modules.json");
         assert_eq!(paths.pip_envs_file().file_name().unwrap(), "pip-envs.json");
         assert_eq!(paths.module_prefs_file().parent().unwrap(), paths.config_dir());

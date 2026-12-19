@@ -1,5 +1,4 @@
-   Compiling dev-infra v0.1.2 (D:\Code\EnvToys)
-    Finished `test` profile [optimized + debuginfo] target(s) in 28.12s
-     Running unittests src\lib.rs (target\debug\build\dev-infra/5497d43cd067d880\out\dev_infra-5497d43cd067d880.exe)
-     Running unittests src\main.rs (target\debug\build\dev-infra/99913fdbdb83271a\out\dev_infra-99913fdbdb83271a.exe)
+    Finished `test` profile [optimized + debuginfo] target(s) in 1.49s
+     Running unittests src\lib.rs (target\debug\build\dev-infra/c5828164b9da3e65\out\dev_infra-c5828164b9da3e65.exe)
+     Running unittests src\main.rs (target\debug\build\dev-infra/a51ef003701b8fa9\out\dev_infra-a51ef003701b8fa9.exe)
    Doc-tests dev_infra

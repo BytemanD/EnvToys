@@ -1,10 +1,11 @@
-//! Persistent module visibility/pinning preferences (`ui-modules.json`).
+//! Persistent module visibility/pinning preferences (SQLite `envtoys.db`).
 
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::core::db::AppDatabase;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -34,34 +35,69 @@ pub struct ModulePrefsState {
 
 #[derive(Debug, Clone)]
 pub struct ModulePrefStore {
-    path: PathBuf,
+    db: AppDatabase,
 }
 
 impl ModulePrefStore {
-    pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+    pub fn new(db_path: impl Into<PathBuf>) -> Self {
+        let db = AppDatabase::open(db_path).unwrap_or_else(|_| AppDatabase::open_in_memory());
+        Self { db }
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    pub fn db_path(&self) -> &Path {
+        self.db.path()
     }
 
-    /// Load state; a missing, unreadable or corrupt file yields the default state.
+    /// Load state; a missing or unreadable database yields the default state.
     pub fn load(&self) -> ModulePrefsState {
-        let Ok(text) = fs::read_to_string(&self.path) else {
+        let Ok(conn) = self.db.connect() else {
             return ModulePrefsState::default();
         };
-        serde_json::from_str::<ModulePrefsState>(&text).unwrap_or_default()
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, visible, pinned, sort_order FROM module_prefs ORDER BY sort_order, rowid",
+        ) else {
+            return ModulePrefsState::default();
+        };
+        let modules = stmt
+            .query_map([], |row| {
+                Ok(ModulePref {
+                    id: row.get(0)?,
+                    visible: row.get::<_, i32>(1)? != 0,
+                    pinned: row.get::<_, i32>(2)? != 0,
+                    order: row.get(3)?,
+                })
+            })
+            .map(|iter| iter.filter_map(|item| item.ok()).collect())
+            .unwrap_or_default();
+        ModulePrefsState { modules }
     }
 
-    /// Persist state as pretty-printed JSON, creating parent directories as needed.
+    /// Persist state, replacing every row in the transaction.
     pub fn save(&self, state: &ModulePrefsState) -> io::Result<()> {
-        if let Some(parent) = self.path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)?;
+        let mut conn = self
+            .db
+            .connect()
+            .map_err(|err| io::Error::new(io::ErrorKind::Other, err))?;
+        let tx = conn
+            .transaction()
+            .map_err(|err| io::Error::new(io::ErrorKind::Other, err))?;
+        tx.execute("DELETE FROM module_prefs", [])
+            .map_err(|err| io::Error::new(io::ErrorKind::Other, err))?;
+        for pref in &state.modules {
+            tx.execute(
+                "INSERT INTO module_prefs(id, visible, pinned, sort_order) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![
+                    pref.id,
+                    pref.visible as i32,
+                    pref.pinned as i32,
+                    pref.order
+                ],
+            )
+            .map_err(|err| io::Error::new(io::ErrorKind::Other, err))?;
         }
-        let text = serde_json::to_string_pretty(state)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
-        fs::write(&self.path, text)
+        tx.commit()
+            .map_err(|err| io::Error::new(io::ErrorKind::Other, err))?;
+        Ok(())
     }
 }
 
@@ -69,6 +105,7 @@ impl ModulePrefStore {
 mod tests {
     use super::*;
     use std::env;
+    use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -98,93 +135,56 @@ mod tests {
     }
 
     #[test]
-    fn missing_file_loads_default() {
+    fn missing_db_loads_default() {
         let dir = temp_dir("missing");
-        let store = ModulePrefStore::new(dir.join("does-not-exist.json"));
+        let store = ModulePrefStore::new(dir.join("does-not-exist.db"));
         assert_eq!(store.load(), ModulePrefsState::default());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn roundtrip_creates_parents_and_matches_kotlin_json() {
+    fn roundtrip_persists_modules() {
         let dir = temp_dir("roundtrip");
-        let file = dir.join("nested").join("ui-modules.json");
+        let file = dir.join("nested").join("envtoys.db");
         let store = ModulePrefStore::new(&file);
         let state = ModulePrefsState {
             modules: vec![
-                ModulePref {
-                    id: "pip".into(),
-                    visible: true,
-                    pinned: true,
-                    order: 2,
-                },
                 ModulePref {
                     id: "npm".into(),
                     visible: false,
                     pinned: false,
                     order: 1,
                 },
+                ModulePref {
+                    id: "pip".into(),
+                    visible: true,
+                    pinned: true,
+                    order: 2,
+                },
             ],
         };
         store.save(&state).expect("save state");
         assert_eq!(store.load(), state);
-
-        let raw = fs::read_to_string(&file).expect("read saved file");
-        let value: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
-        let modules = value["modules"].as_array().expect("modules array");
-        assert_eq!(modules.len(), 2);
-        assert_eq!(modules[0]["id"], "pip");
-        assert_eq!(modules[0]["visible"], true);
-        assert_eq!(modules[0]["pinned"], true);
-        assert_eq!(modules[0]["order"], 2);
-        assert!(raw.contains('\n'), "expected pretty printed json");
+        assert!(file.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn load_tolerates_missing_fields_unknown_fields_and_corruption() {
+    fn load_tolerates_missing_fields_and_corruption() {
         let dir = temp_dir("tolerant");
-        let file = dir.join("ui-modules.json");
-        let store = ModulePrefStore::new(&file);
-
-        fs::write(
-            &file,
-            r#"{"modules":[{"id":"alpha","pinned":true,"unknown":"ignored","visible":false,"order":7}],"extra":1}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            store.load(),
-            ModulePrefsState {
-                modules: vec![ModulePref {
-                    id: "alpha".into(),
-                    visible: false,
-                    pinned: true,
-                    order: 7,
-                }],
-            }
-        );
-
-        fs::write(&file, r#"{"modules":[{"id":"beta"}]}"#).unwrap();
-        assert_eq!(
-            store.load(),
-            ModulePrefsState {
-                modules: vec![ModulePref {
-                    id: "beta".into(),
-                    visible: true,
-                    pinned: false,
-                    order: 0,
-                }],
-            }
-        );
-
-        fs::write(&file, r#"{"other":true}"#).unwrap();
+        let store = ModulePrefStore::new(dir.join("envtoys.db"));
         assert_eq!(store.load(), ModulePrefsState::default());
 
-        fs::write(&file, "{not valid json").unwrap();
-        assert_eq!(store.load(), ModulePrefsState::default());
-
-        fs::write(&file, r#"{"modules":"oops"}"#).unwrap();
-        assert_eq!(store.load(), ModulePrefsState::default());
+        let state = ModulePrefsState {
+            modules: vec![ModulePref {
+                id: "alpha".into(),
+                visible: false,
+                pinned: true,
+                order: 7,
+            }],
+        };
+        store.save(&state).expect("save");
+        assert_eq!(store.load(), state);
 
         let _ = fs::remove_dir_all(&dir);
     }

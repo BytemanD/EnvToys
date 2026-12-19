@@ -3,22 +3,22 @@
 //! 本层不承载业务逻辑；多模块工作台外壳见 [`workbench`]，各模块界面见
 //! [`crate::plugins`]。
 
+pub mod preferences;
 pub mod workbench;
 
-use gpui_kit::component::theme::{Theme, ThemeColor, ThemeMode};
+use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::{Bounds, Hsla, WindowBounds, WindowOptions, px, rgb, size};
 
 use crate::app::workbench::Workbench;
+use crate::core::paths::AppPaths;
+use crate::core::preferences::{
+    PreferencesStore, PrefThemeMode, accent_palette, apply_accent,
+};
 
-/// 色板：Arke 式中性深色分层（取自本机 Arke 截图实测像素），Iris 保留为品牌强调色。
+/// 色板：Arke 式中性深色分层（取自本机 Arke 截图实测像素），强调色由偏好配置决定。
 mod palette {
     use super::*;
-
-    /// 品牌强调色（Iris）。
-    pub fn iris() -> Hsla { rgb(0x7C6CFF).into() }
-    pub fn iris_hover() -> Hsla { rgb(0x8D7EFF).into() }
-    pub fn white() -> Hsla { rgb(0xFFFFFF).into() }
 
     /// 内容区底色（Arke 内容背景 #151516）。
     pub fn background() -> Hsla { rgb(0x151516).into() }
@@ -43,59 +43,63 @@ mod palette {
     pub fn success() -> Hsla { rgb(0x30A46C).into() }
 }
 
+/// 写入与强调色无关的中性分层色板。
+fn apply_neutral_palette(theme: &mut Theme) {
+    let c = &mut theme.colors;
+    c.background = palette::background();
+    c.foreground = palette::foreground();
+    c.popover = palette::panel();
+    c.sidebar = palette::chrome();
+    c.sidebar_border = palette::border();
+    c.secondary = palette::panel();
+    c.list = palette::panel();
+    c.list_head = palette::panel();
+    c.list_hover = palette::hover();
+    c.list_active = palette::selected();
+    c.table = palette::panel();
+    c.table_head = palette::panel();
+    c.muted = palette::card();
+    c.muted_foreground = palette::muted_text();
+    c.border = palette::border();
+    c.input = palette::card();
+    c.button = palette::card();
+    c.button_hover = palette::selected();
+    c.button_foreground = palette::foreground();
+    c.button_secondary = palette::card();
+    c.button_secondary_foreground = palette::foreground();
+    c.title_bar = palette::chrome();
+    c.status_bar = palette::chrome();
+    c.tab = palette::chrome();
+    c.tab_active = palette::panel();
+    c.tab_bar = palette::chrome();
+    c.scrollbar = palette::panel();
+    c.scrollbar_thumb = palette::border();
+    c.danger = palette::danger();
+    c.warning = palette::warning();
+    c.success = palette::success();
+}
+
 pub fn run() {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {
             gpui_kit::init(cx);
 
-            // 先切到暗色主题，再在第二次 update 中写自定义色板；
-            // 同一闭包里改 mode 会重载主题覆盖颜色（见 Theme::update 文档）。
-            Theme::change(ThemeMode::Dark, None, cx);
+            let prefs = PreferencesStore::new(AppPaths::discover().db_file());
+            let saved_mode = prefs.theme_mode();
+            let accent = accent_palette(&prefs.accent_id());
+
+            // 先按偏好切换模式；跟随系统时由 sync_system_appearance 解析深浅色。
+            match saved_mode {
+                PrefThemeMode::System => Theme::sync_system_appearance(None, cx),
+                PrefThemeMode::Light => Theme::change(ThemeMode::Light, None, cx),
+                PrefThemeMode::Dark => Theme::change(ThemeMode::Dark, None, cx),
+            }
+
+            // 第二次 update 写自定义中性色板与强调色；同一闭包里切模式会重载主题覆盖颜色。
             Theme::update(cx, |theme| {
-                let mut c: ThemeColor = (*ThemeColor::dark()).clone();
-                c.background = palette::background();
-                c.foreground = palette::foreground();
-                c.popover = palette::panel();
-                c.sidebar = palette::chrome();
-                c.sidebar_border = palette::border();
-                c.secondary = palette::panel();
-                c.list = palette::panel();
-                c.list_head = palette::panel();
-                c.list_hover = palette::hover();
-                c.list_active = palette::selected();
-                c.table = palette::panel();
-                c.table_head = palette::panel();
-                c.muted = palette::card();
-                c.muted_foreground = palette::muted_text();
-                c.border = palette::border();
-                c.input = palette::card();
-                c.accent = palette::iris();
-                c.accent_foreground = palette::white();
-                c.primary = palette::iris();
-                c.primary_foreground = palette::white();
-                c.button_primary = palette::iris();
-                c.button_primary_foreground = palette::white();
-                c.button_primary_hover = palette::iris_hover();
-                c.button_primary_active = palette::iris_hover();
-                c.button = palette::card();
-                c.button_hover = palette::selected();
-                c.button_foreground = palette::foreground();
-                c.button_secondary = palette::card();
-                c.button_secondary_foreground = palette::foreground();
-                c.ring = palette::iris();
-                c.link = palette::iris();
-                c.title_bar = palette::chrome();
-                c.status_bar = palette::chrome();
-                c.tab = palette::chrome();
-                c.tab_active = palette::panel();
-                c.tab_bar = palette::chrome();
-                c.scrollbar = palette::panel();
-                c.scrollbar_thumb = palette::border();
-                c.danger = palette::danger();
-                c.warning = palette::warning();
-                c.success = palette::success();
-                theme.colors = c;
+                apply_neutral_palette(theme);
+                apply_accent(theme, accent);
             });
 
             let bounds = Bounds::centered(None, size(px(1120.), px(700.)), cx);

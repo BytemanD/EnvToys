@@ -1,4 +1,4 @@
-//! Python environment discovery, import and persistence (`pip-envs.json`).
+//! Python environment discovery, import and persistence (SQLite `envtoys.db`).
 //!
 //! 统一走 uv：已安装系统解释器由 `uv python list --no-managed-python --only-installed`
 //! 解析；虚拟环境仍由用户导入目录后定位其解释器。所有包管理操作在
@@ -12,67 +12,82 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use crate::core::command::{CommandOutput, run_command_with_timeout};
+use crate::core::db::AppDatabase;
 use crate::core::paths::AppPaths;
-use crate::plugins::pip::models::{EnvStore, PythonEnvironment};
+use crate::plugins::pip::models::PythonEnvironment;
 use crate::plugins::pip::package_service::find_uv;
 
 #[derive(Debug, Clone)]
 pub struct PythonEnvService {
-    store_file: PathBuf,
+    db: AppDatabase,
 }
 
 impl Default for PythonEnvService {
     fn default() -> Self {
-        Self::new(AppPaths::discover().pip_envs_file())
+        Self::new(AppPaths::discover().db_file())
     }
 }
 
 impl PythonEnvService {
-    pub fn new(store_file: impl Into<PathBuf>) -> Self {
-        Self {
-            store_file: store_file.into(),
-        }
+    pub fn new(db_path: impl Into<PathBuf>) -> Self {
+        let db = AppDatabase::open(db_path).unwrap_or_else(|_| AppDatabase::open_in_memory());
+        Self { db }
     }
 
-    pub fn store_file(&self) -> &Path {
-        &self.store_file
+    pub fn db_path(&self) -> &Path {
+        self.db.path()
     }
 
-    /// Load imported environments; a missing, unreadable or corrupt file yields an empty list.
+    /// Load imported environments; a missing or unreadable database yields an empty list.
     pub fn load_imported(&self) -> Vec<PythonEnvironment> {
-        let Ok(text) = fs::read_to_string(&self.store_file) else {
+        let Ok(conn) = self.db.connect() else {
             return Vec::new();
         };
-        serde_json::from_str::<EnvStore>(&text)
-            .map(|store| {
-                store
-                    .envs
-                    .into_iter()
-                    .map(|mut env| {
-                        // 历史记录可能标记为 pip；包管理已统一走 uv，运行时归一化。
-                        env.manager = "uv".to_string();
-                        env
-                    })
-                    .collect()
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, name, python_path, python_version, pip_version, manager
+             FROM pip_envs ORDER BY rowid",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map([], |row| {
+            Ok(PythonEnvironment {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                python_path: row.get(2)?,
+                python_version: row.get(3)?,
+                pip_version: row.get(4)?,
+                // 历史记录可能标记为 pip；包管理已统一走 uv，运行时归一化。
+                manager: "uv".to_string(),
             })
+        });
+        rows.map(|iter| iter.filter_map(|item| item.ok()).collect())
             .unwrap_or_default()
     }
 
-    /// Persist the imported environments as pretty JSON, creating parent directories.
+    /// Persist the imported environments, replacing every row in the transaction.
     pub fn save_imported(&self, envs: &[PythonEnvironment]) {
-        if let Some(parent) = self
-            .store_file
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            let _ = fs::create_dir_all(parent);
-        }
-        let store = EnvStore {
-            envs: envs.to_vec(),
+        let Ok(mut conn) = self.db.connect() else {
+            return;
         };
-        if let Ok(text) = serde_json::to_string_pretty(&store) {
-            let _ = fs::write(&self.store_file, text);
-        }
+        let _ = conn.transaction().and_then(|tx| {
+            tx.execute("DELETE FROM pip_envs", [])?;
+            for env in envs {
+                tx.execute(
+                    "INSERT INTO pip_envs
+                        (id, name, python_path, python_version, pip_version, manager)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    rusqlite::params![
+                        env.id,
+                        env.name,
+                        env.python_path,
+                        env.python_version,
+                        env.pip_version,
+                        env.manager
+                    ],
+                )?;
+            }
+            tx.commit()
+        });
     }
 
     /// Insert or replace an environment (deduplicated by python path) and persist.
@@ -416,10 +431,10 @@ mod tests {
     }
 
     #[test]
-    fn store_roundtrip_uses_kotlin_compatible_camel_case_json() {
+    fn db_roundtrip_persists_envs() {
         let dir = temp_dir("store");
-        let file = dir.join("nested").join("pip-envs.json");
-        let service = PythonEnvService::new(&file);
+        let db = dir.join("envtoys.db");
+        let service = PythonEnvService::new(&db);
         assert!(service.load_imported().is_empty());
 
         let first = PythonEnvironment::new(
@@ -442,53 +457,35 @@ mod tests {
         let loaded = service.load_imported();
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded[0].id, "uuid-1");
-        assert!(!fs::read_to_string(&file).unwrap().contains("python_path"));
+        assert!(db.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn load_imported_reads_kotlin_json_and_tolerates_corruption() {
-        let dir = temp_dir("kotlin-json");
-        let file = dir.join("pip-envs.json");
-        let service = PythonEnvService::new(&file);
+    fn missing_db_loads_empty_and_normalizes_manager() {
+        let dir = temp_dir("missing");
+        let service = PythonEnvService::new(dir.join("envtoys.db"));
+        assert!(service.load_imported().is_empty());
 
-        fs::write(
-            &file,
-            r#"{
-  "envs": [
-    {
-      "id": "k1",
-      "name": "Kotlin Env",
-      "pythonPath": "C:\\Python312\\python.exe",
-      "pythonVersion": "3.12.1",
-      "pipVersion": "uv 0.14.0",
-      "manager": "uv",
-      "futureField": [1, 2, 3]
-    }
-  ],
-  "extraTopLevel": true
-}"#,
-        )
-        .unwrap();
+        let env = PythonEnvironment::new(
+            "k1",
+            "Kotlin Env",
+            "C:\\Python312\\python.exe",
+            "3.12.1",
+            "uv 0.14.0",
+            "pip",
+        );
+        service.save_imported(&[env]);
         let loaded = service.load_imported();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].manager, "uv");
-
-        fs::write(&file, r#"{"envs":[{"pythonPath":"/opt/py/bin/python"}]}"#).unwrap();
-        let loaded = service.load_imported();
-        assert_eq!(loaded[0].manager, "uv");
-
-        fs::write(&file, r#"{"other":true}"#).unwrap();
-        assert!(service.load_imported().is_empty());
-        fs::write(&file, "{broken json").unwrap();
-        assert!(service.load_imported().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn add_replaces_existing_path_appends_new_and_remove_persists() {
         let dir = temp_dir("dedupe");
-        let file = dir.join("pip-envs.json");
+        let file = dir.join("envtoys.db");
         let service = PythonEnvService::new(&file);
         let path_a = "/opt/env-a/bin/python";
         let path_b = "/opt/env-b/bin/python";
@@ -528,7 +525,7 @@ mod tests {
     #[test]
     fn resolve_python_executable_and_read_venv_prompt_from_directory() {
         let dir = temp_dir("resolve");
-        let service = PythonEnvService::new(dir.join("pip-envs.json"));
+        let service = PythonEnvService::new(dir.join("envtoys.db"));
         let venv = dir.join("my venv");
         let exe = create_fake_venv(&venv, "home = /usr/bin\nprompt = 'My Project'\n");
 
@@ -556,7 +553,7 @@ mod tests {
     #[test]
     fn read_venv_prompt_handles_quotes_case_and_missing_prompt() {
         let dir = temp_dir("prompt");
-        let service = PythonEnvService::new(dir.join("pip-envs.json"));
+        let service = PythonEnvService::new(dir.join("envtoys.db"));
 
         let venv = dir.join("venv2");
         let exe = create_fake_venv(&venv, "  Prompt = \"Quote Venv\"\nhome = /usr/bin\n");

@@ -21,6 +21,51 @@ pub struct PipConfig {
 #[derive(Debug, Clone, Default)]
 pub struct PipConfigService;
 
+/// 一个可选用的 pip 镜像预设。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PipMirror {
+    pub name: &'static str,
+    pub index_url: &'static str,
+    /// 建议填入 trusted-host 的主机名；`None` 表示不建议。
+    pub trusted_host: Option<&'static str>,
+}
+
+/// 内置 pip 镜像预设：官方 PyPI 与常用国内镜像。
+///
+/// 视图选中预设后回填 index-url；trusted-host 仅在留空时给出建议，不强制写死。
+pub static PIP_MIRRORS: &[PipMirror] = &[
+    PipMirror {
+        name: "官方 PyPI",
+        index_url: "https://pypi.org/simple",
+        trusted_host: Some("pypi.org"),
+    },
+    PipMirror {
+        name: "清华大学",
+        index_url: "https://pypi.tuna.tsinghua.edu.cn/simple",
+        trusted_host: Some("pypi.tuna.tsinghua.edu.cn"),
+    },
+    PipMirror {
+        name: "阿里云",
+        index_url: "https://mirrors.aliyun.com/pypi/simple/",
+        trusted_host: Some("mirrors.aliyun.com"),
+    },
+    PipMirror {
+        name: "腾讯云",
+        index_url: "https://mirrors.cloud.tencent.com/pypi/simple",
+        trusted_host: Some("mirrors.cloud.tencent.com"),
+    },
+    PipMirror {
+        name: "中科大",
+        index_url: "https://pypi.mirrors.ustc.edu.cn/simple",
+        trusted_host: Some("pypi.mirrors.ustc.edu.cn"),
+    },
+    PipMirror {
+        name: "豆瓣",
+        index_url: "https://pypi.douban.com/simple",
+        trusted_host: Some("pypi.douban.com"),
+    },
+];
+
 impl PipConfigService {
     /// Load the effective/global pip configuration for the given interpreter.
     pub fn load(&self, python_path: &str) -> Result<PipConfig, String> {
@@ -47,6 +92,8 @@ impl PipConfigService {
     }
 
     /// Apply all four supported keys in order; blank values unset the key, others set it.
+    ///
+    /// 调用方负责在后台线程执行；返回每条命令的输出，便于在界面上汇总成败。
     pub fn apply(&self, python_path: &str, config: &PipConfig) -> Vec<CommandOutput> {
         let entries = [
             ("global.index-url", trimmed_non_empty(&config.index_url)),
@@ -218,6 +265,20 @@ line-without-equals
             ("global.timeout", None),
             ("global.trusted-host", Some("mirror.example")),
         ]);
+    }
+
+    #[test]
+    fn pip_mirrors_have_unique_names_and_valid_urls() {
+        let names: Vec<&str> = PIP_MIRRORS.iter().map(|m| m.name).collect();
+        let mut dedup = names.clone();
+        dedup.sort();
+        dedup.dedup();
+        assert_eq!(names.len(), dedup.len(), "镜像名称不能重复");
+        for mirror in PIP_MIRRORS {
+            assert!(mirror.index_url.starts_with("https://"), "{} 缺少 https 前缀", mirror.name);
+            assert!(!mirror.name.is_empty());
+        }
+        assert!(PIP_MIRRORS.iter().any(|m| m.name == "官方 PyPI"));
     }
 
     #[test]
