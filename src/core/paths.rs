@@ -1,0 +1,128 @@
+//! Application configuration path discovery.
+
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const APP_DIR_NAME: &str = "dev-infra";
+const UI_MODULES_FILE: &str = "ui-modules.json";
+const PIP_ENVS_FILE: &str = "pip-envs.json";
+
+#[derive(Debug, Clone)]
+pub struct AppPaths {
+    config_dir: PathBuf,
+}
+
+impl AppPaths {
+    /// Resolve the platform config directory for the application and ensure it exists.
+    ///
+    /// - Windows: `%APPDATA%\dev-infra`, falling back to `%USERPROFILE%\AppData\Roaming\dev-infra`.
+    /// - Other platforms: `$XDG_CONFIG_HOME/dev-infra`, falling back to `$HOME/.config/dev-infra`.
+    pub fn discover() -> Self {
+        let dir = default_config_base().join(APP_DIR_NAME);
+        let _ = fs::create_dir_all(&dir);
+        Self { config_dir: dir }
+    }
+
+    /// Build paths rooted at an explicit config directory (creating it if needed).
+    pub fn from_config_dir(dir: impl Into<PathBuf>) -> Self {
+        let config_dir = dir.into();
+        let _ = fs::create_dir_all(&config_dir);
+        Self { config_dir }
+    }
+
+    pub fn config_dir(&self) -> &Path {
+        &self.config_dir
+    }
+
+    pub fn config_file(&self, name: &str) -> PathBuf {
+        self.config_dir.join(name)
+    }
+
+    pub fn module_prefs_file(&self) -> PathBuf {
+        self.config_file(UI_MODULES_FILE)
+    }
+
+    pub fn pip_envs_file(&self) -> PathBuf {
+        self.config_file(PIP_ENVS_FILE)
+    }
+}
+
+#[cfg(windows)]
+fn default_config_base() -> PathBuf {
+    if let Some(appdata) = non_empty_env("APPDATA") {
+        return PathBuf::from(appdata);
+    }
+    let home = non_empty_env("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join("AppData").join("Roaming")
+}
+
+#[cfg(not(windows))]
+fn default_config_base() -> PathBuf {
+    if let Some(xdg) = non_empty_env("XDG_CONFIG_HOME") {
+        return PathBuf::from(xdg);
+    }
+    let home = non_empty_env("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join(".config")
+}
+
+fn non_empty_env(key: &str) -> Option<std::ffi::OsString> {
+    env::var_os(key).filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = env::temp_dir().join(format!(
+            "dev-infra-paths-{tag}-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn config_file_names_match_kotlin_store() {
+        let root = temp_dir("names");
+        let paths = AppPaths::from_config_dir(root.join("nested"));
+        assert!(paths.config_dir().is_dir());
+        assert_eq!(paths.config_file("other.json"), paths.config_dir().join("other.json"));
+        assert_eq!(paths.module_prefs_file().file_name().unwrap(), "ui-modules.json");
+        assert_eq!(paths.pip_envs_file().file_name().unwrap(), "pip-envs.json");
+        assert_eq!(paths.module_prefs_file().parent().unwrap(), paths.config_dir());
+        assert_eq!(paths.pip_envs_file().parent().unwrap(), paths.config_dir());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn discover_creates_dev_infra_directory() {
+        let paths = AppPaths::discover();
+        assert_eq!(paths.config_dir().file_name().unwrap(), APP_DIR_NAME);
+        assert!(paths.config_dir().is_dir());
+        #[cfg(windows)]
+        assert_eq!(
+            paths.config_dir().parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()),
+            Some("Roaming")
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            paths.config_dir().parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()),
+            Some(".config")
+        );
+    }
+}

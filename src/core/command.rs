@@ -1,0 +1,365 @@
+//! Cross-platform child process execution with captured output and timeouts.
+
+use std::ffi::OsStr;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug, Clone)]
+pub struct CommandOutput {
+    pub command: Vec<String>,
+    pub exit_code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub timed_out: bool,
+}
+
+impl CommandOutput {
+    pub fn success(&self) -> bool {
+        self.exit_code == Some(0) && !self.timed_out
+    }
+
+    /// Human readable summary matching the Kotlin `CommandResult.summary()` format.
+    pub fn summary(&self) -> String {
+        let mut out = String::new();
+        out.push_str("Command: ");
+        out.push_str(&self.command.join(" "));
+        out.push('\n');
+
+        let exit_code = self
+            .exit_code
+            .map(|code| code.to_string())
+            .unwrap_or_else(|| "none".to_string());
+        out.push_str("Exit: ");
+        out.push_str(&exit_code);
+        if self.timed_out {
+            out.push_str(" (timeout)");
+        }
+        out.push('\n');
+
+        let stdout = self.stdout.trim_end();
+        if !stdout.trim().is_empty() {
+            out.push_str("--- stdout ---\n");
+            out.push_str(stdout);
+            out.push('\n');
+        }
+
+        let stderr = self.stderr.trim_end();
+        if !stderr.trim().is_empty() {
+            out.push_str("--- stderr ---\n");
+            out.push_str(stderr);
+            out.push('\n');
+        }
+
+        out.trim().to_string()
+    }
+}
+
+/// Run a command with the default 120 second timeout and no extra environment variables.
+pub fn run_command(program: impl AsRef<OsStr>, args: &[&str]) -> CommandOutput {
+    run_command_with_timeout(program, args, &[], DEFAULT_TIMEOUT)
+}
+
+/// Run a command, capturing stdout/stderr concurrently and killing it after `timeout`.
+///
+/// No shell is involved; arguments are passed directly to the child process.
+pub fn run_command_with_timeout(
+    program: impl AsRef<OsStr>,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    timeout: Duration,
+) -> CommandOutput {
+    let program = program.as_ref();
+    let mut command_vec = Vec::with_capacity(args.len() + 1);
+    command_vec.push(program.to_string_lossy().into_owned());
+    command_vec.extend(args.iter().map(|arg| (*arg).to_string()));
+
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .envs(envs.iter().map(|(key, value)| (*key, *value)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            return CommandOutput {
+                command: command_vec,
+                exit_code: None,
+                stdout: String::new(),
+                stderr: err.to_string(),
+                timed_out: false,
+            };
+        }
+    };
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let (exit_code, stdout, stderr, timed_out, wait_error) = thread::scope(|scope| {
+        let stdout_handle = stdout_pipe.map(|pipe| scope.spawn(move || read_lossy(pipe)));
+        let stderr_handle = stderr_pipe.map(|pipe| scope.spawn(move || read_lossy(pipe)));
+
+        let start = Instant::now();
+        let mut timed_out = false;
+        let mut exit_code = None;
+        let mut wait_error = None;
+
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    exit_code = status.code();
+                    break;
+                }
+                Ok(None) => {
+                    if start.elapsed() >= timeout {
+                        timed_out = true;
+                        exit_code = Some(-1);
+                        kill_process_tree(&mut child);
+                        break;
+                    }
+                    thread::sleep(POLL_INTERVAL);
+                }
+                Err(err) => {
+                    wait_error = Some(err.to_string());
+                    kill_process_tree(&mut child);
+                    break;
+                }
+            }
+        }
+
+        let stdout = stdout_handle
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        let stderr = stderr_handle
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        (exit_code, stdout, stderr, timed_out, wait_error)
+    });
+
+    if let Some(err) = wait_error {
+        return CommandOutput {
+            command: command_vec,
+            exit_code: None,
+            stdout,
+            stderr: err,
+            timed_out: false,
+        };
+    }
+
+    if timed_out {
+        return CommandOutput {
+            command: command_vec,
+            exit_code,
+            stdout,
+            stderr: format!("Command timed out after {}ms", timeout.as_millis()),
+            timed_out: true,
+        };
+    }
+
+    CommandOutput {
+        command: command_vec,
+        exit_code,
+        stdout,
+        stderr,
+        timed_out: false,
+    }
+}
+
+/// Terminate the child and its whole process tree, then reap it.
+///
+/// On Windows a plain `kill()` only terminates the direct child (e.g. `cmd`); a
+/// grandchild such as `ping` keeps the captured pipes open and the reader threads
+/// block until it exits. `taskkill /T` walks the tree so the pipes close promptly.
+#[cfg(windows)]
+fn kill_process_tree(child: &mut std::process::Child) {
+    let pid = child.id();
+    let mut kill = Command::new("taskkill");
+    kill.args(["/F", "/T", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    if kill.status().is_err() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+}
+
+#[cfg(not(windows))]
+fn kill_process_tree(child: &mut std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn read_lossy(mut reader: impl Read) -> String {
+    let mut buf = Vec::new();
+    let _ = reader.read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(windows)]
+    const ECHO_HELLO: (&str, &[&str]) = ("cmd", &["/C", "echo hello"]);
+    #[cfg(not(windows))]
+    const ECHO_HELLO: (&str, &[&str]) = ("sh", &["-c", "echo hello"]);
+
+    #[cfg(windows)]
+    const STDOUT_STDERR_EXIT: (&str, &[&str]) =
+        ("cmd", &["/C", "echo hello & echo oops 1>&2 & exit /b 3"]);
+    #[cfg(not(windows))]
+    const STDOUT_STDERR_EXIT: (&str, &[&str]) =
+        ("sh", &["-c", "echo hello; echo oops >&2; exit 3"]);
+
+    #[test]
+    fn summary_matches_kotlin_format() {
+        let output = CommandOutput {
+            command: vec!["pip".into(), "list".into()],
+            exit_code: Some(2),
+            stdout: "out\n\n".into(),
+            stderr: " err \n".into(),
+            timed_out: true,
+        };
+        assert_eq!(
+            output.summary(),
+            "Command: pip list\nExit: 2 (timeout)\n--- stdout ---\nout\n--- stderr ---\n err"
+        );
+        assert!(!output.success());
+
+        let ok = CommandOutput {
+            command: vec!["echo".into(), "hi".into()],
+            exit_code: Some(0),
+            stdout: "hi\n".into(),
+            stderr: String::new(),
+            timed_out: false,
+        };
+        assert!(ok.success());
+        assert_eq!(ok.summary(), "Command: echo hi\nExit: 0\n--- stdout ---\nhi");
+
+        let empty = CommandOutput {
+            command: vec!["true".into()],
+            exit_code: Some(0),
+            stdout: "  \n".into(),
+            stderr: String::new(),
+            timed_out: false,
+        };
+        assert_eq!(empty.summary(), "Command: true\nExit: 0");
+    }
+
+    #[test]
+    fn captures_stdout_stderr_and_exit_code() {
+        let (program, args) = STDOUT_STDERR_EXIT;
+        let output = run_command_with_timeout(
+            program,
+            args,
+            &[("DEV_INFRA_CMD_TEST", "works")],
+            Duration::from_secs(30),
+        );
+        assert_eq!(output.exit_code, Some(3));
+        assert!(!output.success());
+        assert!(!output.timed_out);
+        assert_eq!(output.stdout.trim(), "hello");
+        assert_eq!(output.stderr.trim(), "oops");
+        assert_eq!(output.command[0], program);
+        assert_eq!(output.command[1], args[0]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn passes_extra_environment_variables() {
+        let output = run_command_with_timeout(
+            "cmd",
+            &["/C", "echo %DEV_INFRA_CMD_TEST%"],
+            &[("DEV_INFRA_CMD_TEST", "works")],
+            Duration::from_secs(30),
+        );
+        assert!(output.success(), "{}", output.summary());
+        assert_eq!(output.stdout.trim(), "works");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn passes_extra_environment_variables() {
+        let output = run_command_with_timeout(
+            "sh",
+            &["-c", "printf '%s' \"$DEV_INFRA_CMD_TEST\""],
+            &[("DEV_INFRA_CMD_TEST", "works")],
+            Duration::from_secs(30),
+        );
+        assert!(output.success(), "{}", output.summary());
+        assert_eq!(output.stdout, "works");
+    }
+
+    #[test]
+    fn run_command_captures_echo_and_nonzero_exit() {
+        let (program, args) = ECHO_HELLO;
+        let output = run_command(program, args);
+        assert!(output.success(), "{}", output.summary());
+        assert_eq!(output.stdout.trim(), "hello");
+        assert!(output.stderr.is_empty());
+
+        #[cfg(windows)]
+        let failing = run_command("cmd", &["/C", "exit /b 7"]);
+        #[cfg(not(windows))]
+        let failing = run_command("sh", &["-c", "exit 7"]);
+        assert_eq!(failing.exit_code, Some(7));
+        assert!(!failing.success());
+    }
+
+    #[test]
+    fn spawn_error_has_no_exit_code_and_error_in_stderr() {
+        let output = run_command(
+            "dev-infra-definitely-missing-binary-xyz",
+            &["--version"],
+        );
+        assert_eq!(output.exit_code, None);
+        assert!(!output.success());
+        assert!(!output.timed_out);
+        assert!(output.stdout.is_empty());
+        assert!(!output.stderr.is_empty());
+        assert!(output.summary().starts_with("Command: dev-infra-definitely-missing-binary-xyz --version\nExit: none"));
+    }
+
+    #[test]
+    fn timeout_kills_child_and_reports_timed_out() {
+        #[cfg(windows)]
+        let sleep_cmd: (&str, &[&str]) = ("cmd", &["/C", "ping -n 6 127.0.0.1 >nul"]);
+        #[cfg(not(windows))]
+        let sleep_cmd: (&str, &[&str]) = ("sh", &["-c", "sleep 5"]);
+        let (program, args) = sleep_cmd;
+
+        let start = Instant::now();
+        let output = run_command_with_timeout(
+            program,
+            args,
+            &[],
+            Duration::from_millis(250),
+        );
+        let elapsed = start.elapsed();
+        assert!(output.timed_out, "{}", output.summary());
+        assert!(!output.success());
+        assert!(matches!(output.exit_code, None | Some(-1)));
+        assert!(output.stderr.contains("timed out"), "stderr: {}", output.stderr);
+        assert!(output.stderr.contains("ms"), "stderr: {}", output.stderr);
+        assert!(elapsed < Duration::from_secs(4), "elapsed: {elapsed:?}");
+    }
+}

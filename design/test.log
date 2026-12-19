@@ -1,0 +1,55 @@
+
+running 40 tests
+test core::command::tests::summary_matches_kotlin_format ... ok
+test core::module_prefs::tests::defaults_are_visible_and_unpinned ... ok
+test core::command::tests::spawn_error_has_no_exit_code_and_error_in_stderr ... ok
+test core::module_prefs::tests::missing_file_loads_default ... ok
+test core::module_prefs::tests::load_tolerates_missing_fields_unknown_fields_and_corruption ... ok
+test core::module_prefs::tests::roundtrip_creates_parents_and_matches_kotlin_json ... ok
+test core::paths::tests::config_file_names_match_kotlin_store ... ok
+test core::paths::tests::discover_creates_dev_infra_directory ... ok
+test plugins::pip::config_service::tests::blank_values_unset_and_non_blank_values_are_trimmed ... ok
+test plugins::pip::config_service::tests::config_from_map_prefers_global_and_falls_back_to_env_index ... ok
+test plugins::pip::config_service::tests::parse_config_list_handles_quotes_comments_equals_and_scopes ... ok
+test plugins::pip::config_service::tests::parse_config_list_strips_quotes_like_kotlin ... ok
+test plugins::pip::config_service::tests::pip_config_serde_roundtrip ... ok
+test plugins::pip::env_service::tests::parse_uv_python_list_line_extracts_path_and_skips_warnings ... ok
+test plugins::pip::env_service::tests::parse_python_version_prefers_stdout_and_strips_prefix ... ok
+test plugins::pip::env_service::tests::path_hash_matches_java_hash_code_and_ignores_case ... ok
+test plugins::pip::env_service::tests::add_replaces_existing_path_appends_new_and_remove_persists ... ok
+test plugins::pip::env_service::tests::resolve_python_executable_and_read_venv_prompt_from_directory ... ok
+test plugins::pip::env_service::tests::read_venv_prompt_handles_quotes_case_and_missing_prompt ... ok
+test plugins::pip::models::tests::env_store_roundtrip_and_tolerant_defaults ... ok
+test plugins::pip::env_service::tests::venv_dir_name_reads_root_folder ... ok
+test plugins::pip::models::tests::package_row_upgradable_and_serde ... ok
+test plugins::pip::models::tests::pip_and_outdated_models_tolerate_extra_fields ... ok
+test plugins::pip::models::tests::pypi_info_uses_camel_case_keys ... ok
+test plugins::pip::env_service::tests::store_roundtrip_uses_kotlin_compatible_camel_case_json ... ok
+test plugins::pip::models::tests::python_environment_uses_camel_case_keys ... ok
+test plugins::pip::package_service::tests::empty_pypi_name_is_rejected_without_network ... ok
+test plugins::pip::package_service::tests::parse_installed_json_maps_rows_and_sorts_case_insensitively ... ok
+test plugins::pip::package_service::tests::build_uv_env_sets_virtual_env_when_cfg_present ... ok
+test plugins::pip::package_service::tests::parse_outdated_json_maps_lowercase_names_to_latest_versions ... ok
+test plugins::pip::package_service::tests::pypi_parser_extracts_fields_and_sorted_versions ... ok
+test plugins::pip::package_service::tests::sort_versions_desc_orders_numerically_and_removes_duplicates_and_blanks ... ok
+test plugins::pip::package_service::tests::strip_uv_preamble_keeps_json_after_usage_line ... ok
+test plugins::pip::package_service::tests::version_sort_key_pads_numeric_and_alpha_segments ... ok
+test plugins::pip::env_service::tests::load_imported_reads_kotlin_json_and_tolerates_corruption ... ok
+test plugins::pip::package_service::tests::detect_venv_root_finds_standard_layout_and_nested_cfg ... ok
+test core::command::tests::passes_extra_environment_variables ... ok
+test core::command::tests::captures_stdout_stderr_and_exit_code ... ok
+test core::command::tests::run_command_captures_echo_and_nonzero_exit ... ok
+test core::command::tests::timeout_kills_child_and_reports_timed_out ... ok
+
+test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.83s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
