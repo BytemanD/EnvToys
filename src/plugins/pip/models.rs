@@ -97,6 +97,22 @@ pub struct PyPiPackageInfo {
     pub versions: Vec<String>,
 }
 
+/// Parsed metadata from `uv pip show --python <path> <name>`.
+///
+/// Missing fields stay empty; the UI skips empty values instead of inventing them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PackageDetails {
+    pub name: String,
+    pub version: String,
+    pub summary: String,
+    pub home_page: String,
+    pub author: String,
+    pub location: String,
+    pub requires: String,
+    pub required_by: String,
+}
+
 /// On-disk shape of `pip-envs.json`: `{ "envs": [ ... ] }`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

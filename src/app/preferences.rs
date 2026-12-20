@@ -7,6 +7,7 @@ use gpui_kit::component::setting::{
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, SharedString, Window, div, px};
 
+use crate::app::apply_neutral_palette;
 use crate::core::paths::AppPaths;
 use crate::core::preferences::{
     ACCENT_PALETTES, PreferencesStore, PrefThemeMode, accent_palette, apply_accent,
@@ -31,7 +32,17 @@ impl PreferencesPanel {
         }
     }
 
-    fn select_mode(&mut self, mode: PrefThemeMode, cx: &mut Context<Self>) {
+    /// 当前主题模式（下拉值）。
+    pub fn mode_str(&self) -> SharedString {
+        self.mode.as_str().into()
+    }
+
+    /// 当前强调色标识（下拉值）。
+    pub fn accent_id(&self) -> SharedString {
+        self.accent_id.clone().into()
+    }
+
+    pub fn select_mode(&mut self, mode: PrefThemeMode, cx: &mut Context<Self>) {
         self.mode = mode;
         self.store.set_theme_mode(mode);
         match mode {
@@ -39,10 +50,16 @@ impl PreferencesPanel {
             PrefThemeMode::Light => Theme::change(ThemeMode::Light, None, cx),
             PrefThemeMode::Dark => Theme::change(ThemeMode::Dark, None, cx),
         }
+        // 切换模式后 Kit 会重载对应注册主题，需要把自定义中性分层色板与强调色重新写回。
+        let palette = accent_palette(&self.accent_id);
+        Theme::update(cx, |theme| {
+            apply_neutral_palette(theme);
+            apply_accent(theme, palette);
+        });
         cx.notify();
     }
 
-    fn select_accent(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub fn select_accent(&mut self, id: &str, cx: &mut Context<Self>) {
         self.accent_id = id.to_string();
         self.store.set_accent_id(id);
         let palette = accent_palette(id);

@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::core::command::{CommandOutput, run_command_with_timeout};
-use crate::plugins::pip::models::{OutdatedPackage, PackageRow, PipPackage, PyPiPackageInfo};
+use crate::plugins::pip::models::{
+    OutdatedPackage, PackageDetails, PackageRow, PipPackage, PyPiPackageInfo,
+};
 
 #[derive(Debug, Clone, Default)]
 pub struct PipPackageService;
@@ -135,8 +137,23 @@ impl PipPackageService {
         run_pkg(python_path, manager, &["uninstall", name], Duration::from_secs(120))
     }
 
-    pub fn show(&self, python_path: &str, name: &str, manager: &str) -> CommandOutput {
-        run_pkg(python_path, manager, &["show", name], Duration::from_secs(30))
+    /// Read metadata for one installed package via `uv pip show --python <path> <name>`.
+    pub fn show_details(
+        &self,
+        python_path: &str,
+        name: &str,
+        manager: &str,
+    ) -> Result<PackageDetails, String> {
+        let res = run_pkg(python_path, manager, &["show", name], Duration::from_secs(30));
+        if !res.success() {
+            return Err(
+                non_blank(&res.stderr)
+                    .or_else(|| non_blank(&res.stdout))
+                    .unwrap_or("读取包详情失败")
+                    .to_string(),
+            );
+        }
+        Ok(parse_show_output(&res.stdout))
     }
 
     pub fn cache_info(&self, python_path: &str, manager: &str) -> CommandOutput {
@@ -230,6 +247,109 @@ impl PipPackageService {
         let root: serde_json::Value =
             serde_json::from_str(&body).map_err(|err| format!("解析 PyPI 响应失败: {err}"))?;
         parse_pypi_info(&root, pkg)
+    }
+
+    /// 通过已配置的 uv 源（PEP 503 simple 索引）查询包的可用版本，按版本号降序。
+    ///
+    /// 镜像地址为空时回退到 [`DEFAULT_INDEX`]；HTTP 或解析失败返回错误，
+    /// 调用方仍可保留“直接按包名安装”的回退路径。
+    pub fn query_index_versions(
+        &self,
+        index_url: &str,
+        name: &str,
+    ) -> Result<Vec<String>, String> {
+        let pkg = name.trim();
+        if pkg.is_empty() {
+            return Err("请输入包名".to_string());
+        }
+        let base = if index_url.trim().is_empty() {
+            DEFAULT_INDEX
+        } else {
+            index_url.trim()
+        };
+        let url = simple_url(base, pkg);
+
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(15))
+            .timeout_write(Duration::from_secs(15))
+            .build();
+        let response = match agent.get(&url).set("Accept", "text/html").call() {
+            Ok(response) => response,
+            Err(ureq::Error::Status(status, _)) => {
+                return Err(format!("索引源返回 {status}，请确认包名或镜像源"));
+            }
+            Err(err) => return Err(format!("请求索引源失败: {err}")),
+        };
+        let status = response.status();
+        if status != 200 {
+            return Err(format!("索引源返回 {status}，请确认包名或镜像源"));
+        }
+        let body = response
+            .into_string()
+            .map_err(|err| format!("读取索引响应失败: {err}"))?;
+        let versions = parse_simple_index(&body, pkg);
+        if versions.is_empty() {
+            return Err("未在该源上查到可用版本".to_string());
+        }
+        Ok(versions)
+    }
+}
+
+/// 默认回退镜像：清华 PyPI simple 索引（在线版本查询的兜底源）。
+pub const DEFAULT_INDEX: &str = "https://pypi.tuna.tsinghua.edu.cn/simple";
+
+/// 拼接 simple 索引 URL：`{base}/{name}/`。
+fn simple_url(base: &str, name: &str) -> String {
+    let base = base.trim_end_matches('/');
+    format!("{}/{}", base, name.trim().to_ascii_lowercase())
+}
+
+/// 解析 PyPI simple 索引 HTML 中的发行文件名，提取版本号并去重降序。
+pub(crate) fn parse_simple_index(html: &str, name: &str) -> Vec<String> {
+    let mut versions: Vec<String> = Vec::new();
+    let mut cursor = 0;
+    while let Some(open) = html[cursor..].find("<a ") {
+        let open_abs = cursor + open;
+        let Some(tag_end) = html[open_abs..].find('>') else {
+            break;
+        };
+        let after_tag = open_abs + tag_end + 1;
+        let Some(close) = html[after_tag..].find("</a>") else {
+            break;
+        };
+        let text = &html[after_tag..after_tag + close];
+        if let Some(version) = version_from_filename(text, name) {
+            versions.push(version);
+        }
+        cursor = after_tag + close + 4;
+    }
+    sort_versions_desc(versions)
+}
+
+/// 从发行文件名（anchor 文本）中提取版本号。
+///
+/// 兼容 wheel（`requests-2.32.3-py3-none-any.whl`）与 sdist
+/// （`requests-2.32.3.tar.gz`）；提取失败返回 `None`。
+fn version_from_filename(text: &str, name: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    let stem = lower
+        .trim_end_matches(".tar.bz2")
+        .trim_end_matches(".tar.gz")
+        .trim_end_matches(".whl")
+        .trim_end_matches(".zip")
+        .trim_end_matches(".tar");
+    let name_l = name.trim().to_ascii_lowercase();
+    let after = stem.strip_prefix(&format!("{name_l}-"))?;
+    let version = after.split('-').next().unwrap_or(after).trim();
+    if version.is_empty() {
+        None
+    } else {
+        Some(version.to_string())
     }
 }
 
@@ -336,6 +456,96 @@ fn strip_uv_preamble(stdout: &str) -> &str {
 fn non_blank(text: &str) -> Option<&str> {
     let trimmed = text.trim();
     if trimmed.is_empty() { None } else { Some(trimmed) }
+}
+
+/// `pip show` 输出中的可识别字段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ShowField {
+    Name,
+    Version,
+    Summary,
+    HomePage,
+    Author,
+    Location,
+    Requires,
+    RequiredBy,
+}
+
+fn show_field(key: &str) -> Option<ShowField> {
+    match key {
+        "name" => Some(ShowField::Name),
+        "version" => Some(ShowField::Version),
+        "summary" => Some(ShowField::Summary),
+        "home-page" | "home_page" => Some(ShowField::HomePage),
+        "author" => Some(ShowField::Author),
+        "location" => Some(ShowField::Location),
+        "requires" => Some(ShowField::Requires),
+        "required-by" | "required_by" => Some(ShowField::RequiredBy),
+        _ => None,
+    }
+}
+
+/// 解析 `uv pip show` 的键值文本。
+///
+/// 容错处理：
+/// - 首行可能是 `Using Python ... environment at: ...` 的 uv preamble，未识别字段直接忽略；
+/// - 每行按第一个 `:` 切分，Windows 路径里的盘符冒号不会被误切；
+/// - 键名兼容连字符与下划线（`home-page` / `home_page`）；
+/// - 不带冒号的续行追加到上一个已识别字段；
+/// - 缺失字段保持空串，不编造内容。
+pub(crate) fn parse_show_output(stdout: &str) -> PackageDetails {
+    let mut details = PackageDetails::default();
+    let mut current: Option<ShowField> = None;
+
+    for raw in stdout.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            // 续行：拼接到上一个已知字段。
+            if let Some(field) = current {
+                push_field(&mut details, field, line);
+            }
+            continue;
+        };
+        let field = show_field(key.trim().to_ascii_lowercase().as_str());
+        current = field;
+        if let Some(field) = field {
+            set_field(&mut details, field, value.trim().to_string());
+        }
+    }
+    details
+}
+
+fn set_field(details: &mut PackageDetails, field: ShowField, value: String) {
+    match field {
+        ShowField::Name => details.name = value,
+        ShowField::Version => details.version = value,
+        ShowField::Summary => details.summary = value,
+        ShowField::HomePage => details.home_page = value,
+        ShowField::Author => details.author = value,
+        ShowField::Location => details.location = value,
+        ShowField::Requires => details.requires = value,
+        ShowField::RequiredBy => details.required_by = value,
+    }
+}
+
+fn push_field(details: &mut PackageDetails, field: ShowField, part: &str) {
+    let target = match field {
+        ShowField::Name => &mut details.name,
+        ShowField::Version => &mut details.version,
+        ShowField::Summary => &mut details.summary,
+        ShowField::HomePage => &mut details.home_page,
+        ShowField::Author => &mut details.author,
+        ShowField::Location => &mut details.location,
+        ShowField::Requires => &mut details.requires,
+        ShowField::RequiredBy => &mut details.required_by,
+    };
+    if !target.is_empty() {
+        target.push(' ');
+    }
+    target.push_str(part);
 }
 
 fn parse_pypi_info(root: &serde_json::Value, fallback_name: &str) -> Result<PyPiPackageInfo, String> {
@@ -539,6 +749,45 @@ mod tests {
     }
 
     #[test]
+    fn parse_simple_index_extracts_wheel_and_sdist_versions() {
+        let html = r##"
+        <!html><body>
+          <a href="/req-2.32.3.whl">requests-2.32.3-py3-none-any.whl</a>
+          <a href="/req-2.31.0.tar.gz">requests-2.31.0.tar.gz</a>
+          <a href="/req-2.32.3b.tar.gz">requests-2.32.3.tar.gz</a>
+          <a href="/other/1.0.0.tar.gz">other-1.0.0.tar.gz</a>
+        </body></html>"##;
+        let versions = parse_simple_index(html, "requests");
+        assert_eq!(versions, vec!["2.32.3", "2.31.0"]);
+    }
+
+    #[test]
+    fn parse_simple_index_handles_mixed_case_and_ignores_garbage() {
+        let html = r##"
+        <a href="/x">Requests-2.32.1-py3-none-any.whl</a>
+        <a href="/y">requests-2.32.2-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl</a>
+        <a href="/z">readme.txt</a>
+        "##;
+        let versions = parse_simple_index(html, "requests");
+        assert_eq!(versions, vec!["2.32.2", "2.32.1"]);
+        assert!(parse_simple_index("<a>not-a-link</a>", "requests").is_empty());
+    }
+
+    #[test]
+    fn version_from_filename_handles_wheel_sdist_and_garbage() {
+        assert_eq!(
+            version_from_filename("Requests-2.32.3-py3-none-any.whl", "requests").unwrap(),
+            "2.32.3"
+        );
+        assert_eq!(
+            version_from_filename("requests-2.31.0.tar.gz", "requests").unwrap(),
+            "2.31.0"
+        );
+        assert!(version_from_filename("not-a-package.txt", "requests").is_none());
+        assert!(version_from_filename("", "requests").is_none());
+    }
+
+    #[test]
     fn empty_pypi_name_is_rejected_without_network() {
         let service = PipPackageService;
         assert_eq!(service.search_pypi_package("   ").unwrap_err(), "请输入包名");
@@ -616,4 +865,46 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn parse_show_output_maps_known_fields_and_ignores_preamble() {
+        let sample = "Using Python 3.13.0 environment at: D:\\py\\python.exe\n\
+Name: httpx\n\
+Version: 0.28.1\n\
+Summary: The next generation HTTP client for Python.\n\
+Home-page: https://www.python-httpx.org/\n\
+Author: Tom Christie\n\
+Location: C:\\venv\\Lib\\site-packages\n\
+Requires: anyio, certifi, httpcore, idna, sniffio\n\
+Required-by: fastapi, httpx-sse\n";
+        let details = parse_show_output(sample);
+        assert_eq!(details.name, "httpx");
+        assert_eq!(details.version, "0.28.1");
+        assert_eq!(details.summary, "The next generation HTTP client for Python.");
+        assert_eq!(details.home_page, "https://www.python-httpx.org/");
+        assert_eq!(details.author, "Tom Christie");
+        assert_eq!(details.location, "C:\\venv\\Lib\\site-packages");
+        assert_eq!(details.requires, "anyio, certifi, httpcore, idna, sniffio");
+        assert_eq!(details.required_by, "fastapi, httpx-sse");
+    }
+
+    #[test]
+    fn parse_show_output_tolerates_missing_and_unknown_fields() {
+        let sample = "Name: localpkg\nVersion: 0.1.0\nUnknown: keep me out\nLocation: /usr/lib/python3.12/site-packages\n";
+        let details = parse_show_output(sample);
+        assert_eq!(details.name, "localpkg");
+        assert_eq!(details.version, "0.1.0");
+        assert_eq!(details.location, "/usr/lib/python3.12/site-packages");
+        assert!(details.summary.is_empty());
+        assert!(details.home_page.is_empty());
+        assert!(details.author.is_empty());
+        assert!(details.requires.is_empty());
+        assert!(details.required_by.is_empty());
+    }
+
+    #[test]
+    fn parse_show_output_appends_continuation_lines() {
+        let sample = "Name: httpx\nRequires: anyio, certifi,\n  httpcore, idna\n";
+        let details = parse_show_output(sample);
+        assert_eq!(details.requires, "anyio, certifi, httpcore, idna");
+    }
 }
