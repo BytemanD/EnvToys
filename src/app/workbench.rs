@@ -5,12 +5,12 @@
 //! GPUI 质感：中性深色分层、紧凑间距、细边框与选中行层次。
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable, h_flex, scroll::ScrollableElement, tag::Tag, v_flex,
+    ActiveTheme as _, Icon, Sizable, h_flex, tag::Tag, v_flex,
 };
 use gpui_kit::component::setting::{
     SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
-use gpui_kit::{StatefulInteractiveElement as _, prelude::*};
+use gpui_kit::{StatefulInteractiveElement as _, hsla, prelude::*};
 use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Window, div, px};
 
 use crate::app::preferences::PreferencesPanel;
@@ -299,7 +299,11 @@ impl Workbench {
                                 ),
                         )
                         .child(if built {
-                            Tag::success().child(div().child("已接通"))
+                            Tag::custom(
+                                cx.theme().success,
+                                hsla(0.0, 0.0, 1.0, 1.0),
+                                cx.theme().success
+                            ).child(div().child("已接通"))
                         } else {
                             Tag::secondary().child(div().child("占位"))
                         })

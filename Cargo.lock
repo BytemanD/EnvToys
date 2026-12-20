@@ -3,6 +3,20 @@
 version = 4
 
 [[package]]
+name = "EnvToys"
+version = "0.1.2"
+dependencies = [
+ "gpui-kit",
+ "rfd",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "toml_edit 0.22.27",
+ "ureq",
+ "uuid",
+]
+
+[[package]]
 name = "accesskit"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1224,20 +1238,6 @@ dependencies = [
  "quote",
  "rustc_version",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "dev-infra"
-version = "0.1.2"
-dependencies = [
- "gpui-kit",
- "rfd",
- "rusqlite",
- "serde",
- "serde_json",
- "toml_edit 0.22.27",
- "ureq",
- "uuid",
 ]
 
 [[package]]

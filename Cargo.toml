@@ -1,5 +1,5 @@
 [package]
-name = "dev-infra"
+name = "EnvToys"
 version = "0.1.2"
 edition = "2024"
 license = "MIT"
@@ -8,11 +8,11 @@ authors = ["byteman"]
 description = "Desktop developer infrastructure manager built with Rust and GPUI Kit"
 
 [lib]
-name = "dev_infra"
+name = "env_toys"
 path = "src/lib.rs"
 
 [[bin]]
-name = "dev-infra"
+name = "EnvToys"
 path = "src/main.rs"
 
 [dependencies]

@@ -8,26 +8,24 @@
 
 use std::path::PathBuf;
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable, Sizable,
     button::{Button, ButtonVariants as _},
-    dialog::{DialogFooter, DialogClose},
+    dialog::{DialogAction, DialogClose, DialogFooter},
     h_flex,
-    v_flex,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu, PopupMenuItem},
     scroll::ScrollableElement,
-    status_bar::StatusBar,
     spinner::Spinner,
+    status_bar::StatusBar,
+    v_flex,
 };
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    AnyElement, Context, Entity, SharedString, Subscription, Window,
-    div, px,
-};
+use gpui_kit::{AnyElement, Context, Entity, SharedString, Subscription, Window, div, px};
 
-use crate::plugins::pip::config_service::{UvConfigService, UvIndexConfig, UV_MIRRORS};
+use crate::plugins::pip::config_service::{UV_MIRRORS, UvConfigService, UvIndexConfig};
 use crate::plugins::pip::detail::PackageDetailPanel;
 use crate::plugins::pip::env_service::PythonEnvService;
 use crate::plugins::pip::models::{PackageRow, PythonEnvironment};
@@ -80,9 +78,8 @@ impl PipPanel {
         let selected_env = (!envs.is_empty()).then_some(0);
         let package_service = PipPackageService;
 
-        let install_pkg_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("包名，如 requests")
-        });
+        let install_pkg_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("包名，如 requests"));
         let install_events = cx.subscribe_in(
             &install_pkg_input,
             window,
@@ -94,15 +91,12 @@ impl PipPanel {
         );
 
         let query_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索已安装包…"));
-        let query_events = cx.subscribe_in(
-            &query_input,
-            window,
-            |_this, _input, event, _window, cx| {
+        let query_events =
+            cx.subscribe_in(&query_input, window, |_this, _input, event, _window, cx| {
                 if let InputEvent::Change = event {
                     cx.notify();
                 }
-            },
-        );
+            });
 
         let mut this = Self {
             env_service,
@@ -291,7 +285,10 @@ impl PipPanel {
             return;
         }
         self.busy = true;
-        self.set_status(format!("正在读取「{}」的已安装包…", env.name), StatusTone::Working);
+        self.set_status(
+            format!("正在读取「{}」的已安装包…", env.name),
+            StatusTone::Working,
+        );
         cx.notify();
 
         let service = self.package_service.clone();
@@ -332,12 +329,7 @@ impl PipPanel {
     }
 
     /// 后台第二阶段：核对最新版本，补全 `latest_version`；不阻塞已安装列表。
-    fn check_outdated(
-        &mut self,
-        env_path: &str,
-        manager: &str,
-        cx: &mut Context<Self>,
-    ) {
+    fn check_outdated(&mut self, env_path: &str, manager: &str, cx: &mut Context<Self>) {
         if self.outdated_busy {
             return;
         }
@@ -405,7 +397,10 @@ impl PipPanel {
                 .content(move |body, window, cx| {
                     let pkg_input = pkg_c.clone();
                     let snapshot = weak_c.upgrade().map(|entity| entity.read(cx));
-                    let versions = snapshot.as_ref().map(|s| s.versions.clone()).unwrap_or_default();
+                    let versions = snapshot
+                        .as_ref()
+                        .map(|s| s.versions.clone())
+                        .unwrap_or_default();
                     let version_busy = snapshot.as_ref().map(|s| s.version_busy).unwrap_or(false);
                     let version_error = snapshot.as_ref().and_then(|s| s.version_error.clone());
                     let selected = snapshot.as_ref().and_then(|s| s.selected_version.clone());
@@ -422,8 +417,12 @@ impl PipPanel {
                             .child(
                                 Button::new("query-versions")
                                     .ghost()
-                                    .xsmall()
-                                    .label(if version_busy { "查询中…" } else { "查询可用版本" })
+                                    // .xsmall()
+                                    .label(if version_busy {
+                                        "查询中…"
+                                    } else {
+                                        "查询可用版本"
+                                    })
                                     .disabled(name_empty || version_busy)
                                     .on_click(move |_event, window, cx| {
                                         if let Some(this) = query_weak.upgrade() {
@@ -433,9 +432,7 @@ impl PipPanel {
                                         }
                                     }),
                             )
-                            .when(version_busy, |this| {
-                                this.child(Spinner::new().xsmall())
-                            }),
+                            .when(version_busy, |this| this.child(Spinner::new().xsmall())),
                     );
 
                     if let Some(err) = version_error {
@@ -447,7 +444,10 @@ impl PipPanel {
                         );
                     } else if version_busy {
                         content = content.child(
-                            div().text_xs().text_color(cx.theme().muted_foreground).child("正在查询版本…"),
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("正在查询版本…"),
                         );
                     } else if !versions.is_empty() {
                         let rows: Vec<AnyElement> = versions
@@ -496,21 +496,22 @@ impl PipPanel {
                     let busy = snapshot.as_ref().map(|s| s.busy).unwrap_or(false);
                     let name_empty = pkg_f.read(cx).value().trim().is_empty();
                     DialogFooter::new()
-                        .child(DialogClose::new().trigger(|b| b.ghost().label("取消")))
+                        .child(DialogClose::new().trigger(|b| b.outline().label("取消")))
                         .child(
-                            Button::new("install-confirm")
-                                .primary()
-                                .xsmall()
-                                .label("安装")
-                                .disabled(name_empty || busy)
-                                .on_click(move |_event, window, cx| {
-                                    if let Some(this) = weak_f.upgrade() {
-                                        this.update(cx, |this, cx| {
-                                            this.confirm_install_dialog(window, cx);
-                                        });
-                                    }
-                                    window.close_dialog(cx);
-                                }),
+                            DialogAction::new().child(
+                                Button::new("install-confirm")
+                                    .primary()
+                                    .label("安装")
+                                    .disabled(name_empty || busy)
+                                    .on_click(move |_event, window, cx| {
+                                        if let Some(this) = weak_f.upgrade() {
+                                            this.update(cx, |this, cx| {
+                                                this.confirm_install_dialog(window, cx);
+                                            });
+                                        }
+                                        window.close_dialog(cx);
+                                    }),
+                            ),
                         )
                 })
         });
@@ -618,7 +619,13 @@ impl PipPanel {
     }
 
     /// 升级指定包；只刷新该行版本，不整表重载。
-    fn upgrade_package(&mut self, env_path: &str, manager: &str, pkg: &PackageRow, cx: &mut Context<Self>) {
+    fn upgrade_package(
+        &mut self,
+        env_path: &str,
+        manager: &str,
+        pkg: &PackageRow,
+        cx: &mut Context<Self>,
+    ) {
         let pkg_name = pkg.name.clone();
         if self.upgrading.is_some() {
             return;
@@ -666,7 +673,10 @@ impl PipPanel {
                     }
                     this.set_status(format!("升级完成：{read_pkg}"), StatusTone::Info);
                 } else {
-                    this.set_status(format!("升级完成：{read_pkg}（版本回读失败）"), StatusTone::Info);
+                    this.set_status(
+                        format!("升级完成：{read_pkg}（版本回读失败）"),
+                        StatusTone::Info,
+                    );
                 }
                 cx.notify();
             });
@@ -765,13 +775,7 @@ impl PipPanel {
     ) {
         let service = self.package_service.clone();
         let detail = cx.new(|cx| {
-            PackageDetailPanel::new(
-                cx,
-                env.python_path,
-                env.manager,
-                row.name.clone(),
-                service,
-            )
+            PackageDetailPanel::new(cx, env.python_path, env.manager, row.name.clone(), service)
         });
         let title = format!("包详情 · {}", row.name);
         window.open_dialog(cx, move |dialog, _window, _cx| {
@@ -781,20 +785,18 @@ impl PipPanel {
                 .title(title)
                 .width(px(560.))
                 .content(move |body, _window, _cx| body.child(detail.clone().into_any_element()))
-                .footer(
-                    DialogFooter::new()
-                        .child(DialogClose::new().trigger(|b| b.ghost().label("关闭"))),
-                )
         });
     }
 
     /// 打开 uv 源配置对话框：读写用户级 uv.toml，界面不暴露源文件。
     fn open_config_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let config = UvConfigService::load().unwrap_or_default();
-        let config_path = UvConfigService::config_path().unwrap_or_else(|_| PathBuf::from("uv.toml"));
+        let config_path =
+            UvConfigService::config_path().unwrap_or_else(|_| PathBuf::from("uv.toml"));
         let extra_initial = config.extra_indexes.first().cloned().unwrap_or_default();
 
-        let index_url = cx.new(|cx| InputState::new(window, cx).default_value(config.default_index));
+        let index_url =
+            cx.new(|cx| InputState::new(window, cx).default_value(config.default_index));
         let extra_url = cx.new(|cx| InputState::new(window, cx).default_value(extra_initial));
 
         let weak = cx.weak_entity();
@@ -815,7 +817,10 @@ impl PipPanel {
                             div()
                                 .text_xs()
                                 .text_color(_cx.theme().muted_foreground)
-                                .child(format!("配置文件：{}\n用户级配置，对 uv / uv pip 命令生效", path_c.display())),
+                                .child(format!(
+                                    "配置文件：{}\n用户级配置，对 uv / uv pip 命令生效",
+                                    path_c.display()
+                                )),
                         )
                         .child(config_field("主源（默认索引）".into(), &index_c))
                         .child(mirror_preset_field(&index_c))
@@ -823,28 +828,32 @@ impl PipPanel {
                 })
                 .footer(
                     DialogFooter::new()
-                        .child(DialogClose::new().trigger(|b| b.ghost().label("取消")))
-                        .child(Button::new("config-save").primary().label("保存").on_click(
-                            move |_event, window, cx| {
-                                let read = |state: &Entity<InputState>| {
-                                    state.read(cx).value().trim().to_string()
-                                };
-                                let main = read(&index_f);
-                                let extra = read(&extra_f);
-                                let extra_indexes = if extra.is_empty() {
-                                    Vec::new()
-                                } else {
-                                    vec![extra]
-                                };
-                                let config = UvIndexConfig {
-                                    default_index: main,
-                                    extra_indexes,
-                                };
-                                if let Some(this) = weak_c.upgrade() {
-                                    this.update(cx, |this, cx| this.apply_uv_config(config, cx));
-                                }
-                                window.close_dialog(cx);
-                            },
+                        .child(DialogClose::new().trigger(|b| b.outline().label("取消")))
+                        .child(DialogAction::new().child(
+                            Button::new("config-save").primary().label("保存").on_click(
+                                move |_event, window, cx| {
+                                    let read = |state: &Entity<InputState>| {
+                                        state.read(cx).value().trim().to_string()
+                                    };
+                                    let main = read(&index_f);
+                                    let extra = read(&extra_f);
+                                    let extra_indexes = if extra.is_empty() {
+                                        Vec::new()
+                                    } else {
+                                        vec![extra]
+                                    };
+                                    let config = UvIndexConfig {
+                                        default_index: main,
+                                        extra_indexes,
+                                    };
+                                    if let Some(this) = weak_c.upgrade() {
+                                        this.update(cx, |this, cx| {
+                                            this.apply_uv_config(config, cx)
+                                        });
+                                    }
+                                    window.close_dialog(cx);
+                                },
+                            ),
                         )),
                 )
         });
@@ -854,34 +863,29 @@ impl PipPanel {
 /// 镜像预设下拉：选中后回填主源 URL。
 fn mirror_preset_field(index: &Entity<InputState>) -> AnyElement {
     let index_c = index.clone();
-    let trigger = Button::new("mirror-preset").ghost().xsmall().label("选择镜像预设");
+    let trigger = Button::new("mirror-preset").ghost().label("选择镜像预设");
 
     h_flex()
         .gap_2()
         .items_center()
         .child(div().w(px(150.)).text_xs().child("镜像预设"))
-        .child(
-            trigger.dropdown_menu(move |menu, _window, _cx| {
-                let mut menu = menu.min_w(px(220.));
-                for mirror in UV_MIRRORS {
-                    let index_c = index_c.clone();
-                    let url = mirror.index_url;
-                    menu = menu.item(
-                        PopupMenuItem::new(mirror.name).on_click(move |_, window, cx| {
-                            index_c.update(cx, |state, cx| state.set_value(url, window, cx));
-                        }),
-                    );
-                }
-                menu
-            }),
-        )
+        .child(trigger.dropdown_menu(move |menu, _window, _cx| {
+            let mut menu = menu.min_w(px(220.));
+            for mirror in UV_MIRRORS {
+                let index_c = index_c.clone();
+                let url = mirror.index_url;
+                menu = menu.item(
+                    PopupMenuItem::new(mirror.name).on_click(move |_, window, cx| {
+                        index_c.update(cx, |state, cx| state.set_value(url, window, cx));
+                    }),
+                );
+            }
+            menu
+        }))
         .into_any_element()
 }
 
-fn config_field(
-    label: SharedString,
-    state: &Entity<InputState>,
-) -> AnyElement {
+fn config_field(label: SharedString, state: &Entity<InputState>) -> AnyElement {
     h_flex()
         .gap_2()
         .items_center()
@@ -909,6 +913,7 @@ impl PipPanel {
             .items_center()
             .gap_2()
             .child(self.render_env_selector(cx))
+            .child(div().flex_1())
             .child(
                 h_flex()
                     .gap_1()
@@ -916,44 +921,35 @@ impl PipPanel {
                     .child(
                         Button::new("refresh-envs")
                             .ghost()
-                            .xsmall()
-                            .label("刷新")
+                            .icon(IconName::RefreshCw)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_envs(cx))),
                     )
                     .child(
                         Button::new("import-env")
                             .ghost()
-                            .xsmall()
                             .label("导入虚拟环境")
                             .on_click(cx.listener(|this, _, _, cx| this.import_environment(cx))),
                     )
+                    .child(Button::new("config-env").ghost().label("配置").on_click(
+                        cx.listener(|this, _, window, cx| this.open_config_dialog(window, cx)),
+                    ))
                     .child(
                         Button::new("remove-env")
                             .danger()
-                            .xsmall()
                             .label("移除")
                             .disabled(self.selected_env.is_none())
                             .on_click(cx.listener(|this, _, _, cx| this.remove_selected(cx))),
-                    )
-                    .child(
-                        Button::new("config-env")
-                            .ghost()
-                            .xsmall()
-                            .label("配置")
-                            .on_click(cx.listener(|this, _, window, cx| this.open_config_dialog(window, cx))),
                     )
                     // 以下按钮业务后置，明确标注占位，不接通子进程。
                     .child(
                         Button::new("cache-env")
                             .ghost()
-                            .xsmall()
                             .disabled(true)
                             .label("缓存 · 占位"),
                     )
                     .child(
                         Button::new("info-env")
                             .ghost()
-                            .xsmall()
                             .disabled(true)
                             .label("环境信息 · 占位"),
                     ),
@@ -973,7 +969,8 @@ impl PipPanel {
             .label(label)
             .disabled(self.envs.is_empty());
 
-        let items: Vec<(usize, PythonEnvironment)> = self.envs.iter().cloned().enumerate().collect();
+        let items: Vec<(usize, PythonEnvironment)> =
+            self.envs.iter().cloned().enumerate().collect();
         let weak = cx.weak_entity();
         trigger.dropdown_menu(move |menu, _window, _cx| {
             let mut menu = menu.min_w(px(260.)).max_w(px(360.));
@@ -1014,29 +1011,37 @@ impl PipPanel {
         h_flex()
             .gap_2()
             .items_center()
-            .child(div().flex_1().child(
-                Input::new(&self.query_input)
-                    .small()
-                    .aria_label("搜索已安装包"),
-            ))
+            .child(
+                div().flex_1().child(
+                    Input::new(&self.query_input)
+                        // .small()
+                        .aria_label("搜索已安装包"),
+                ),
+            )
             .child(
                 Button::new("install-pkg")
                     .primary()
-                    .xsmall()
                     .label("安装")
                     .disabled(self.selected_env.is_none() || self.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_install_dialog(window, cx))),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_install_dialog(window, cx)),
+                    ),
             )
             .child(
                 Button::new("upgrade-pkg")
                     .ghost()
-                    .xsmall()
                     .label("升级")
                     .disabled(self.selected_package.is_none() || self.busy)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        let Some(idx) = this.selected_package else { return };
-                        let Some(pkg) = this.packages.get(idx).cloned() else { return };
-                        let Some(env) = this.current_env().cloned() else { return };
+                        let Some(idx) = this.selected_package else {
+                            return;
+                        };
+                        let Some(pkg) = this.packages.get(idx).cloned() else {
+                            return;
+                        };
+                        let Some(env) = this.current_env().cloned() else {
+                            return;
+                        };
                         this.upgrade_package(&env.python_path, &env.manager, &pkg, cx);
                     })),
             )
@@ -1044,7 +1049,6 @@ impl PipPanel {
                 Button::new("uninstall-pkg")
                     .danger()
                     .ghost()
-                    .xsmall()
                     .label("卸载")
                     .disabled(self.selected_package.is_none() || self.busy)
                     .on_click(cx.listener(|this, _, _, cx| this.uninstall_package(cx))),
@@ -1052,12 +1056,7 @@ impl PipPanel {
     }
 
     fn render_package_table(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let query = self
-            .query_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_lowercase();
+        let query = self.query_input.read(cx).value().trim().to_lowercase();
 
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut empty_text: Option<&str> = None;
@@ -1099,7 +1098,14 @@ impl PipPanel {
             .min_h_0()
             .gap_0()
             .child(self.render_table_header(cx))
-            .child(div().flex_1().min_h_0().id("pkg-list").overflow_y_scrollbar().children(rows))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .id("pkg-list")
+                    .overflow_y_scrollbar()
+                    .children(rows),
+            )
     }
 
     fn render_table_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1176,8 +1182,12 @@ impl PipPanel {
                             .disabled(!upgradable || row_busy || self.busy)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select_package(idx, cx);
-                                let Some(env) = this.current_env().cloned() else { return };
-                                let Some(row) = this.packages.get(idx).cloned() else { return };
+                                let Some(env) = this.current_env().cloned() else {
+                                    return;
+                                };
+                                let Some(row) = this.packages.get(idx).cloned() else {
+                                    return;
+                                };
                                 this.upgrade_package(&env.python_path, &env.manager, &row, cx);
                             })),
                     )
@@ -1188,8 +1198,12 @@ impl PipPanel {
                             .label("详情")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.select_package(idx, cx);
-                                let Some(env) = this.current_env().cloned() else { return };
-                                let Some(row) = this.packages.get(idx).cloned() else { return };
+                                let Some(env) = this.current_env().cloned() else {
+                                    return;
+                                };
+                                let Some(row) = this.packages.get(idx).cloned() else {
+                                    return;
+                                };
                                 this.open_detail_dialog(window, cx, env, row);
                             })),
                     ),

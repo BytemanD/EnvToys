@@ -1,3 +1,5 @@
+#![windows_subsystem = "windows"]
+
 fn main() {
-    dev_infra::app::run();
+    env_toys::app::run();
 }
