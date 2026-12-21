@@ -4,14 +4,19 @@
 //! 只渲染占位卡片，业务按钮后置，不冒充可用。视觉参照本机 Arke 截图的深色紧凑
 //! GPUI 质感：中性深色分层、紧凑间距、细边框与选中行层次。
 
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable, h_flex, tag::Tag, v_flex,
-};
+use gpui_kit::component::input::{Input, InputState};
+// use gpui_kit::component::separator::Separator;
 use gpui_kit::component::setting::{
     SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
-use gpui_kit::{StatefulInteractiveElement as _, hsla, prelude::*};
+use gpui_kit::component::sidebar::{
+    Sidebar, SidebarCollapsible, SidebarFooter, SidebarGroup, SidebarItem, SidebarMenu,
+    SidebarMenuItem,
+};
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable, Sizable, h_flex, tag::Tag, v_flex};
 use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Window, div, px};
+use gpui_kit::{hsla, prelude::*};
+// use rusqlite::types::Type::Text;
 
 use crate::app::preferences::PreferencesPanel;
 use crate::core::plugin::PluginMeta;
@@ -25,17 +30,20 @@ pub struct Workbench {
     show_settings: bool,
     pip: Entity<PipPanel>,
     prefs: Entity<PreferencesPanel>,
+    search_input: Entity<InputState>,
 }
 
 impl Workbench {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let pip = cx.new(|cx| PipPanel::new(window, cx));
         let prefs = cx.new(|cx| PreferencesPanel::new(window, cx));
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模块（占位）"));
         Self {
             selected: "pip".into(),
             show_settings: false,
             pip,
             prefs,
+            search_input,
         }
     }
 
@@ -59,7 +67,7 @@ impl Workbench {
 }
 
 impl Render for Workbench {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("workbench")
             .size_full()
@@ -73,112 +81,52 @@ impl Render for Workbench {
                     .min_h_0()
                     .flex()
                     .flex_row()
-                    .child(self.render_sidebar(cx))
+                    .child(self.render_sidebar(window, cx))
                     .child(self.render_content(cx)),
             )
-            .child(self.render_settings_footer(cx))
     }
 }
 
 impl Workbench {
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let nav: Vec<AnyElement> = registry()
-            .into_iter()
-            .map(|meta| self.render_nav_item(&meta, cx))
-            .collect();
+    /// 标准 Sidebar：header 真实 Input，主体分组菜单，footer 放置设置条目。
+    fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let mut menu = SidebarMenu::new();
+        for meta in registry() {
+            let selected = !self.show_settings && self.selected == meta.id;
+            let id = meta.id;
+            let mut item = SidebarMenuItem::new(meta.name)
+                .id(id)
+                .icon(Icon::new(meta.icon).size(px(15.)))
+                .active(selected)
+                .on_click(cx.listener(move |this, _, _, cx| this.select_plugin(id, cx)));
+            if !meta.built {
+                item =
+                    item.suffix(|_window, _cx| Tag::secondary().small().child(div().child("占位")));
+            }
+            menu = menu.child(item);
+        }
 
-        v_flex()
-            .w(px(216.))
-            .h_full()
-            .flex_shrink_0()
-            .bg(cx.theme().sidebar)
-            .border_r_1()
-            .border_color(cx.theme().sidebar_border)
-            .p_2()
-            .gap_1()
-            .child(self.render_sidebar_search(cx))
-            .child(
-                div()
-                    .px_2()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("模块"),
-            )
-            .child(div().flex_1().min_h_0().children(nav))
-            .into_any_element()
-    }
-
-    /// 侧栏底部固定的「配置」条目：作为根列 flex_1 内容区之后的固定兄弟，模块滚动不跟随。
-    fn render_settings_footer(&self, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
-            .w(px(216.))
-            .flex_shrink_0()
-            .bg(cx.theme().sidebar)
-            .border_r_1()
-            .border_t_1()
-            .border_color(cx.theme().sidebar_border)
-            .p_2()
-            .child(self.render_settings_entry(cx))
-            .into_any_element()
-    }
-
-    /// 左侧导航顶部的模块搜索占位框（搜索过滤逻辑后置，不接通子进程）。
-    fn render_sidebar_search(&self, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
-            .w_full()
-            .h(px(28.))
-            .items_center()
-            .gap_2()
-            .px_2()
-            .rounded_md()
-            .bg(cx.theme().muted)
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(Icon::new(gpui_kit::assets::IconName::Search).size(px(14.)))
-            .child(div().flex_1().child("搜索模块（占位）"))
-            .into_any_element()
-    }
-
-    fn render_nav_item(&self, meta: &PluginMeta, cx: &mut Context<Self>) -> AnyElement {
-        let selected = !self.show_settings && self.selected == meta.id;
-        let id = meta.id;
-        h_flex()
-            .id(format!("nav-{id}"))
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1p5()
-            .rounded_md()
-            .cursor_pointer()
-            .when(selected, |this| this.bg(cx.theme().list_active))
-            .on_click(cx.listener(move |this, _, _, cx| this.select_plugin(id, cx)))
-            .child(
-                Icon::new(meta.icon)
-                    .size(px(15.))
-                    .text_color(if selected { cx.theme().accent } else { cx.theme().muted_foreground }),
-            )
-            .child(div().flex_1().text_sm().child(meta.name))
-            .when(!meta.built, |this| {
-                this.child(Tag::secondary().small().child(div().child("占位")))
-            })
-            .into_any_element()
-    }
-
-    fn render_settings_entry(&self, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
+        let settings_item = SidebarMenuItem::new("设置")
             .id("nav-settings")
-            .w_full()
-            .flex_shrink_0()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1p5()
-            .rounded_md()
-            .cursor_pointer()
-            .when(self.show_settings, |this| this.bg(cx.theme().list_active))
-            .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
-            .child(Icon::new(gpui_kit::assets::IconName::Settings).size(px(15.)))
-            .child(div().text_sm().child("配置"))
+            .icon(Icon::new(gpui_kit::assets::IconName::Settings).size(px(15.)))
+            .active(self.show_settings)
+            .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
+        let footer = SidebarFooter::new().selected(self.show_settings).child(
+            settings_item
+                .render("nav-settings", window, cx)
+                .into_any_element(),
+        );
+
+        Sidebar::new("workbench-sidebar")
+            .collapsible(SidebarCollapsible::None)
+            .w(px(216.))
+            .header(
+                div()
+                    .flex_1()
+                    .child(Input::new(&self.search_input).aria_label("搜索模块")),
+            )
+            .child(SidebarGroup::new("模块").child(menu))
+            .footer(footer)
             .into_any_element()
     }
 
@@ -196,7 +144,14 @@ impl Workbench {
                 }
             }
         };
-        v_flex().size_full().child(body).into_any_element()
+        // 包裹层必须占满侧栏之外的剩余空间并给出确定高度，否则内部 Entity 视图按内容高布局，底部状态栏被挤出可视区。
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .size_full()
+            .overflow_hidden()
+            .child(body)
+            .into_any_element()
     }
 
     fn render_placeholder(&self, meta: &PluginMeta, cx: &mut Context<Self>) -> AnyElement {
@@ -302,8 +257,9 @@ impl Workbench {
                             Tag::custom(
                                 cx.theme().success,
                                 hsla(0.0, 0.0, 1.0, 1.0),
-                                cx.theme().success
-                            ).child(div().child("已接通"))
+                                cx.theme().success,
+                            )
+                            .child(div().child("已接通"))
                         } else {
                             Tag::secondary().child(div().child("占位"))
                         })
@@ -329,7 +285,11 @@ impl Workbench {
                             .item(
                                 SettingItem::new(
                                     "强调色",
-                                    SettingField::dropdown(accent_options, accent_value, accent_set),
+                                    SettingField::dropdown(
+                                        accent_options,
+                                        accent_value,
+                                        accent_set,
+                                    ),
                                 )
                                 .description("覆盖按钮、链接、焦点环等强调色"),
                             ),

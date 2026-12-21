@@ -156,19 +156,6 @@ impl PipPackageService {
         Ok(parse_show_output(&res.stdout))
     }
 
-    pub fn cache_info(&self, python_path: &str, manager: &str) -> CommandOutput {
-        run_pkg(python_path, manager, &["cache", "info"], Duration::from_secs(60))
-    }
-
-    pub fn cache_purge(&self, python_path: &str, manager: &str) -> CommandOutput {
-        run_pkg(
-            python_path,
-            manager,
-            &["cache", "purge"],
-            Duration::from_secs(120),
-        )
-    }
-
     pub fn pip_version(&self, python_path: &str, _manager: &str) -> CommandOutput {
         let uv = resolve_uv_cmd();
         let env = build_uv_env(python_path);

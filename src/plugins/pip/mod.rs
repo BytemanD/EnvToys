@@ -1,3 +1,4 @@
+pub mod cache_service;
 pub mod config_service;
 pub mod detail;
 pub mod env_service;

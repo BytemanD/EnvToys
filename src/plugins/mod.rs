@@ -10,7 +10,7 @@ pub fn registry() -> Vec<PluginMeta> {
     vec![
         PluginMeta {
             id: "pip",
-            name: "Python 包管理",
+            name: "Python环境",
             description: "uv 优先 · 环境与已安装包",
             icon: IconName::Package2,
             order: 10,

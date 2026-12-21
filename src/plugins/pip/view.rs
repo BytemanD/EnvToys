@@ -25,6 +25,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, SharedString, Subscription, Window, div, px};
 
+use crate::plugins::pip::cache_service::UvCacheService;
 use crate::plugins::pip::config_service::{UV_MIRRORS, UvConfigService, UvIndexConfig};
 use crate::plugins::pip::detail::PackageDetailPanel;
 use crate::plugins::pip::env_service::PythonEnvService;
@@ -37,7 +38,15 @@ enum StatusTone {
     #[default]
     Info,
     Working,
+    Success,
     Error,
+}
+
+/// 缓存清理动作：清空全部 / 只清过期条目。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CacheAction {
+    Clean,
+    Prune,
 }
 
 /// Pip 操作台视图。
@@ -69,6 +78,11 @@ pub struct PipPanel {
     selected_version: Option<String>,
     query_input: Entity<InputState>,
     _query_events: Subscription,
+    /// 缓存对话框：目录、大小、忙碌态与结果提示。
+    cache_dir: String,
+    cache_size: String,
+    cache_busy: bool,
+    cache_message: Option<(String, StatusTone)>,
 }
 
 impl PipPanel {
@@ -118,6 +132,10 @@ impl PipPanel {
             selected_version: None,
             query_input,
             _query_events: query_events,
+            cache_dir: String::new(),
+            cache_size: String::new(),
+            cache_busy: false,
+            cache_message: None,
         };
         this.refresh_envs(cx);
         this
@@ -463,7 +481,6 @@ impl PipPanel {
                                     .px_2()
                                     .py_1p5()
                                     .rounded_md()
-                                    .cursor_pointer()
                                     .when(selected_row, |this| {
                                         this.bg(cx.theme().accent.opacity(0.12))
                                     })
@@ -788,6 +805,209 @@ impl PipPanel {
         });
     }
 
+    /// 打开 uv 缓存对话框：展示目录 / 大小，提供清空与清理过期两个操作。
+    fn open_cache_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cache_dir = String::new();
+        self.cache_size = String::new();
+        self.cache_busy = true;
+        self.cache_message = None;
+        self.refresh_cache_info(cx);
+
+        let weak = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _window, cx| {
+            let weak_c = weak.clone();
+            let weak_f = weak.clone();
+
+            dialog
+                .title("uv 缓存")
+                .width(px(460.))
+                .content(move |body, _window, cx| {
+                    let snapshot = weak_c.upgrade().map(|entity| entity.read(cx));
+                    let dir = snapshot
+                        .as_ref()
+                        .map(|s| s.cache_dir.clone())
+                        .unwrap_or_default();
+                    let size = snapshot
+                        .as_ref()
+                        .map(|s| s.cache_size.clone())
+                        .unwrap_or_default();
+                    let busy = snapshot.as_ref().map(|s| s.cache_busy).unwrap_or(false);
+                    let message = snapshot
+                        .as_ref()
+                        .and_then(|s| s.cache_message.clone());
+
+                    let mut content = body.gap_3();
+                    content = content.child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(64.))
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("目录"),
+                            )
+                            .child(div().flex_1().text_xs().child(dir_or_placeholder(&dir))),
+                    );
+                    content = content.child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(64.))
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("大小"),
+                            )
+                            .child(div().flex_1().text_xs().child(dir_or_placeholder(&size))),
+                    );
+
+                    if busy && dir.is_empty() && size.is_empty() {
+                        content = content.child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(Spinner::new().xsmall())
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("正在读取缓存信息…"),
+                                ),
+                        );
+                    }
+
+                    if let Some((text, tone)) = message {
+                        let color = match tone {
+                            StatusTone::Error => cx.theme().danger,
+                            StatusTone::Success => cx.theme().success,
+                            StatusTone::Working => cx.theme().accent,
+                            StatusTone::Info => cx.theme().muted_foreground,
+                        };
+                        content = content.child(div().text_xs().text_color(color).child(text));
+                    }
+                    content
+                })
+                .footer({
+                    let snapshot = weak_f.upgrade().map(|entity| entity.read(cx));
+                    let busy = snapshot.as_ref().map(|s| s.cache_busy).unwrap_or(false);
+                    let prune_weak = weak_f.clone();
+                    let clean_weak = weak_f.clone();
+                    DialogFooter::new()
+                        // .child(DialogClose::new().trigger(|b| b.outline().label("关闭")))
+                        .child(
+                            Button::new("cache-prune")
+                                .primary()
+                                .label("清理过期")
+                                .disabled(busy)
+                                .on_click(move |_event, _window, cx| {
+                                    if let Some(this) = prune_weak.upgrade() {
+                                        this.update(cx, |this, cx| {
+                                            this.run_cache_action(CacheAction::Prune, cx);
+                                        });
+                                    }
+                                }),
+                        )
+                        .child(
+                            Button::new("cache-clean")
+                                .danger()
+                                .label("清理全部")
+                                .disabled(busy)
+                                .on_click(move |_event, _window, cx| {
+                                    if let Some(this) = clean_weak.upgrade() {
+                                        this.update(cx, |this, cx| {
+                                            this.run_cache_action(CacheAction::Clean, cx);
+                                        });
+                                    }
+                                }),
+                        )
+                })
+        });
+    }
+
+    /// 后台读取缓存目录与大小，回写对话框状态。
+    fn refresh_cache_info(&mut self, cx: &mut Context<Self>) {
+        self.cache_busy = true;
+        self.cache_message = None;
+        cx.notify();
+
+        let service = UvCacheService::default();
+        cx.spawn(async move |this, cx| {
+            let dir = service.dir();
+            let size = service.size();
+            let _ = this.update(cx, |this, cx| {
+                let mut errors: Vec<String> = Vec::new();
+                match dir {
+                    Ok(d) => this.cache_dir = d,
+                    Err(e) => {
+                        this.cache_dir = String::new();
+                        errors.push(e);
+                    }
+                }
+                match size {
+                    Ok(s) => this.cache_size = s,
+                    Err(e) => {
+                        this.cache_size = String::new();
+                        errors.push(e);
+                    }
+                }
+                this.cache_message = if errors.is_empty() {
+                    None
+                } else {
+                    Some((errors.join("；"), StatusTone::Error))
+                };
+                this.cache_busy = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 后台执行缓存清理（clean / prune），成功后回读大小，失败如实透出错误。
+    fn run_cache_action(&mut self, action: CacheAction, cx: &mut Context<Self>) {
+        if self.cache_busy {
+            return;
+        }
+        self.cache_busy = true;
+        let pending = match action {
+            CacheAction::Clean => "正在清空全部缓存…",
+            CacheAction::Prune => "正在清理过期缓存…",
+        };
+        self.cache_message = Some((pending.into(), StatusTone::Working));
+        cx.notify();
+
+        let service = UvCacheService::default();
+        cx.spawn(async move |this, cx| {
+            let res = match action {
+                CacheAction::Clean => service.clean(),
+                CacheAction::Prune => service.prune(),
+            };
+            let outcome = if res.success() {
+                Ok(match action {
+                    CacheAction::Clean => "已清空全部缓存",
+                    CacheAction::Prune => "已清理过期缓存条目",
+                })
+            } else {
+                Err(first_line(&res.summary()))
+            };
+            let size = service.size();
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(s) = size {
+                    this.cache_size = s;
+                }
+                this.cache_message = Some(match outcome {
+                    Ok(msg) => (msg.into(), StatusTone::Success),
+                    Err(err) => (err, StatusTone::Error),
+                });
+                this.cache_busy = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// 打开 uv 源配置对话框：读写用户级 uv.toml，界面不暴露源文件。
     fn open_config_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let config = UvConfigService::load().unwrap_or_default();
@@ -899,6 +1119,8 @@ impl Render for PipPanel {
         v_flex()
             .id("pip-panel")
             .size_full()
+            .flex_col()
+            .overflow_hidden()
             .p_3()
             .gap_2()
             .child(self.render_header(cx))
@@ -940,12 +1162,13 @@ impl PipPanel {
                             .disabled(self.selected_env.is_none())
                             .on_click(cx.listener(|this, _, _, cx| this.remove_selected(cx))),
                     )
-                    // 以下按钮业务后置，明确标注占位，不接通子进程。
                     .child(
                         Button::new("cache-env")
                             .ghost()
-                            .disabled(true)
-                            .label("缓存 · 占位"),
+                            .label("缓存")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_cache_dialog(window, cx)
+                            })),
                     )
                     .child(
                         Button::new("info-env")
@@ -997,11 +1220,12 @@ impl PipPanel {
         })
     }
 
+    /// 包列表操作台：在表头命令行与底部状态栏之间占满剩余高度，列表内部滚动。
     fn render_package_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .flex_1()
-            .h_full()
             .min_h_0()
+            .overflow_hidden()
             .gap_2()
             .child(self.render_command_bar(cx))
             .child(self.render_package_table(cx))
@@ -1096,6 +1320,7 @@ impl PipPanel {
         v_flex()
             .flex_1()
             .min_h_0()
+            .overflow_hidden()
             .gap_0()
             .child(self.render_table_header(cx))
             .child(
@@ -1145,7 +1370,6 @@ impl PipPanel {
             .px_2()
             .py_1p5()
             .items_center()
-            .cursor_pointer()
             .rounded_md()
             .border_b_1()
             .border_color(cx.theme().border)
@@ -1239,31 +1463,40 @@ impl PipPanel {
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let status_color = match self.status_tone {
             StatusTone::Error => cx.theme().danger,
+            StatusTone::Success => cx.theme().success,
             StatusTone::Working => cx.theme().accent,
             StatusTone::Info => cx.theme().muted_foreground,
         };
-        StatusBar::new()
-            .left(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .when(self.busy || self.outdated_busy, |this| {
-                        this.child(Spinner::new().xsmall())
-                    })
-                    .child(
-                        div()
+        // 底部栏需要显式高度并禁止收缩：本布局引擎中自适应高度的 flex 子项会被压缩到 0，
+        // 参考 GPUI 自带的 BottomBarDemo（h(40) + size_full）。
+        div()
+            .h(px(28.))
+            .flex_shrink_0()
+            .child(
+                StatusBar::new()
+                    .size_full()
+                    .left(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .when(self.busy || self.outdated_busy, |this| {
+                                this.child(Spinner::new().xsmall())
+                            })
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(status_color)
+                                    .child(self.status.clone()),
+                            ),
+                    )
+                    .right(
+                        h_flex()
+                            .gap_2()
                             .text_xs()
-                            .text_color(status_color)
-                            .child(self.status.clone()),
+                            .text_color(cx.theme().muted_foreground)
+                            .child(div().child(format!("环境 {}", self.envs.len())))
+                            .child(div().child(format!("包 {}", self.packages.len()))),
                     ),
-            )
-            .right(
-                h_flex()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(div().child(format!("环境 {}", self.envs.len())))
-                    .child(div().child(format!("包 {}", self.packages.len()))),
             )
     }
 }
@@ -1278,4 +1511,12 @@ fn same_path(a: &str, b: &str) -> bool {
 
 fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or_default().trim().to_string()
+}
+
+fn dir_or_placeholder(value: &str) -> String {
+    if value.trim().is_empty() {
+        "—".into()
+    } else {
+        value.to_string()
+    }
 }
