@@ -1030,7 +1030,7 @@ impl PipPanel {
 
             dialog
                 .title("uv 源配置")
-                .width(px(460.))
+                .width(px(560.))
                 .content(move |body, _window, _cx| {
                     body.gap_2()
                         .child(
@@ -1083,12 +1083,15 @@ impl PipPanel {
 /// 镜像预设下拉：选中后回填主源 URL。
 fn mirror_preset_field(index: &Entity<InputState>) -> AnyElement {
     let index_c = index.clone();
-    let trigger = Button::new("mirror-preset").ghost().label("选择镜像预设");
+    let trigger = Button::new("mirror-preset")
+        .outline()
+        .label("选择镜像预设")
+        .dropdown_caret(true);
 
     h_flex()
         .gap_2()
         .items_center()
-        .child(div().w(px(150.)).text_xs().child("镜像预设"))
+        .child(div().w(px(150.)).child(""))
         .child(trigger.dropdown_menu(move |menu, _window, _cx| {
             let mut menu = menu.min_w(px(220.));
             for mirror in UV_MIRRORS {
@@ -1109,8 +1112,8 @@ fn config_field(label: SharedString, state: &Entity<InputState>) -> AnyElement {
     h_flex()
         .gap_2()
         .items_center()
-        .child(div().w(px(150.)).text_xs().child(label))
-        .child(div().flex_1().child(Input::new(state).small()))
+        .child(div().w(px(150.)).child(label))
+        .child(div().flex_1().child(Input::new(state)))
         .into_any_element()
 }
 
@@ -1188,9 +1191,11 @@ impl PipPanel {
         let env_count = self.envs.len();
 
         let trigger = Button::new("env-selector")
-            .ghost()
+            .primary()
+            .large()
             .label(label)
-            .disabled(self.envs.is_empty());
+            .disabled(self.envs.is_empty())
+            .dropdown_caret(true);
 
         let items: Vec<(usize, PythonEnvironment)> =
             self.envs.iter().cloned().enumerate().collect();
