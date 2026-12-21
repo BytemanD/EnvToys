@@ -12,6 +12,82 @@ use crate::plugins::pip::models::{
 #[derive(Debug, Clone, Default)]
 pub struct PipPackageService;
 
+/// 单次 `python -c` 自省得到的解释器元数据。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EnvInspect {
+    pub implementation: String,
+    pub python_version: String,
+    pub architecture: String,
+    pub pointer_bits: String,
+    pub prefix: String,
+    pub base_prefix: String,
+    pub executable: String,
+}
+
+impl EnvInspect {
+    /// `sys.prefix` 与 `sys.base_prefix` 不同即说明位于虚拟环境中。
+    pub fn is_virtual_env(&self) -> bool {
+        !paths_equal(&self.prefix, &self.base_prefix)
+    }
+}
+
+/// 批量自省脚本：一次 `python -c` 取齐实现 / 版本 / 架构 / 位数 / 前缀。
+const INSPECT_SCRIPT: &str = "\
+import sys, platform, struct
+print(\"impl=\" + sys.implementation.name)
+print(\"version=\" + sys.version.split()[0])
+print(\"arch=\" + platform.machine())
+print(\"bits=\" + str(struct.calcsize(\"P\") * 8))
+print(\"prefix=\" + sys.prefix)
+print(\"base_prefix=\" + sys.base_prefix)
+print(\"executable=\" + sys.executable)
+";
+
+/// 解析自省脚本的 `key=value` 输出；缺字段或空值时如实报错，不填默认值。
+fn parse_env_inspect(stdout: &str) -> Result<EnvInspect, String> {
+    let mut map: HashMap<String, String> = HashMap::new();
+    for line in stdout.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        map.insert(key.trim().to_string(), value.trim().to_string());
+    }
+    const REQUIRED: [&str; 7] = [
+        "impl",
+        "version",
+        "arch",
+        "bits",
+        "prefix",
+        "base_prefix",
+        "executable",
+    ];
+    for key in REQUIRED {
+        if map.get(key).map(String::is_empty).unwrap_or(true) {
+            return Err(format!("解释器自省输出缺少字段: {key}"));
+        }
+    }
+    Ok(EnvInspect {
+        implementation: map["impl"].clone(),
+        python_version: map["version"].clone(),
+        architecture: map["arch"].clone(),
+        pointer_bits: map["bits"].clone(),
+        prefix: map["prefix"].clone(),
+        base_prefix: map["base_prefix"].clone(),
+        executable: map["executable"].clone(),
+    })
+}
+
+fn paths_equal(a: &str, b: &str) -> bool {
+    #[cfg(windows)]
+    {
+        a.eq_ignore_ascii_case(b)
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
 /// Result of `list --format=json`, sorted case-insensitively by package name.
 pub fn sort_versions_desc(versions: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut list: Vec<String> = versions
@@ -156,27 +232,29 @@ impl PipPackageService {
         Ok(parse_show_output(&res.stdout))
     }
 
-    pub fn pip_version(&self, python_path: &str, _manager: &str) -> CommandOutput {
-        let uv = resolve_uv_cmd();
-        let env = build_uv_env(python_path);
-        run_with_env(&uv, &["--version"], &env, Duration::from_secs(15))
+    /// 单次 `python -c` 批量自省：解释器实现、版本、架构、位数、前缀等。
+    pub fn inspect(&self, python_path: &str) -> Result<EnvInspect, String> {
+        let res = run_with_env(
+            python_path,
+            &["-c", INSPECT_SCRIPT],
+            &[],
+            Duration::from_secs(15),
+        );
+        if !res.success() {
+            return Err(
+                non_blank(&res.stderr)
+                    .or_else(|| non_blank(&res.stdout))
+                    .unwrap_or("解释器自省失败")
+                    .to_string(),
+            );
+        }
+        parse_env_inspect(&res.stdout)
     }
 
-    pub fn env_info(&self, python_path: &str) -> CommandOutput {
+    /// 工具链版本：统一走 uv，不再探测独立 pip。
+    pub fn uv_version(&self) -> CommandOutput {
         let uv = resolve_uv_cmd();
-        let env = build_uv_env(python_path);
-        run_with_env(&uv, &["pip", "list", "--python", python_path], &env, Duration::from_secs(30))
-    }
-
-    pub fn config_list(&self, python_path: &str, _manager: &str) -> CommandOutput {
-        let uv = resolve_uv_cmd();
-        let env = build_uv_env(python_path);
-        run_with_env(
-            &uv,
-            &["pip", "config", "list", "-v"],
-            &env,
-            Duration::from_secs(30),
-        )
+        run_with_env(&uv, &["--version"], &[], Duration::from_secs(10))
     }
 
     /// Query candidate versions via the package manager (not part of the UI flow yet).
@@ -607,6 +685,44 @@ mod tests {
         ));
         fs::create_dir_all(&dir).expect("create temp dir");
         dir
+    }
+
+    #[test]
+    fn inspect_parses_key_value_output_and_detects_venv() {
+        let stdout = concat!(
+            "impl=cpython\n",
+            "version=3.12.4\n",
+            "arch=AMD64\n",
+            "bits=64\n",
+            "prefix=D:\\proj\\venv\n",
+            "base_prefix=C:\\Python312\n",
+            "executable=D:\\proj\\venv\\Scripts\\python.exe\n",
+        );
+        let inspect = parse_env_inspect(stdout).expect("应解析成功");
+        assert_eq!(inspect.implementation, "cpython");
+        assert_eq!(inspect.python_version, "3.12.4");
+        assert_eq!(inspect.architecture, "AMD64");
+        assert_eq!(inspect.pointer_bits, "64");
+        assert!(inspect.is_virtual_env());
+
+        let system = EnvInspect {
+            prefix: "C:\\Python312".into(),
+            base_prefix: "C:\\Python312".into(),
+            ..Default::default()
+        };
+        assert!(!system.is_virtual_env());
+    }
+
+    #[test]
+    fn inspect_reports_missing_or_empty_field() {
+        let missing = "impl=cpython\nversion=3.12.4\n";
+        assert!(parse_env_inspect(missing).is_err());
+
+        let empty = concat!(
+            "impl=\nversion=3.12.4\narch=AMD64\nbits=64\n",
+            "prefix=/p\nbase_prefix=/p\nexecutable=/p/bin/python\n",
+        );
+        assert!(parse_env_inspect(empty).is_err());
     }
 
     #[test]

@@ -13,6 +13,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable, Sizable,
     button::{Button, ButtonVariants as _},
+    description_list::{DescriptionItem, DescriptionList},
     dialog::{DialogAction, DialogClose, DialogFooter},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -30,7 +31,7 @@ use crate::plugins::pip::config_service::{UV_MIRRORS, UvConfigService, UvIndexCo
 use crate::plugins::pip::detail::PackageDetailPanel;
 use crate::plugins::pip::env_service::PythonEnvService;
 use crate::plugins::pip::models::{PackageRow, PythonEnvironment};
-use crate::plugins::pip::package_service::PipPackageService;
+use crate::plugins::pip::package_service::{EnvInspect, PipPackageService};
 
 /// 状态栏消息的语气，决定文字颜色。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -63,6 +64,8 @@ pub struct PipPanel {
     outdated_busy: bool,
     /// 正在升级的包名，仅该行进入忙碌态；不阻塞整表。
     upgrading: Option<String>,
+    /// 正在安装 / 卸载的包名或规格，仅对应行与操作按钮进入忙碌态；不阻塞整表。
+    installing: Option<String>,
     status: String,
     status_tone: StatusTone,
     /// 安装弹窗：包名输入框。
@@ -83,6 +86,11 @@ pub struct PipPanel {
     cache_size: String,
     cache_busy: bool,
     cache_message: Option<(String, StatusTone)>,
+    /// 环境信息对话框：自省结果、uv 版本、忙碌态与错误。
+    info_busy: bool,
+    info: Option<EnvInspect>,
+    info_uv: String,
+    info_error: Option<String>,
 }
 
 impl PipPanel {
@@ -122,6 +130,7 @@ impl PipPanel {
             busy: false,
             outdated_busy: false,
             upgrading: None,
+            installing: None,
             status: "就绪".into(),
             status_tone: StatusTone::Info,
             install_pkg_input,
@@ -136,6 +145,10 @@ impl PipPanel {
             cache_size: String::new(),
             cache_busy: false,
             cache_message: None,
+            info_busy: false,
+            info: None,
+            info_uv: String::new(),
+            info_error: None,
         };
         this.refresh_envs(cx);
         this
@@ -510,7 +523,10 @@ impl PipPanel {
                 })
                 .footer({
                     let snapshot = weak_f.upgrade().map(|entity| entity.read(cx));
-                    let busy = snapshot.as_ref().map(|s| s.busy).unwrap_or(false);
+                    let busy = snapshot
+                        .as_ref()
+                        .map(|s| s.busy || s.installing.is_some())
+                        .unwrap_or(false);
                     let name_empty = pkg_f.read(cx).value().trim().is_empty();
                     DialogFooter::new()
                         .child(DialogClose::new().trigger(|b| b.outline().label("取消")))
@@ -602,12 +618,12 @@ impl PipPanel {
         let _ = window;
     }
 
-    /// 按安装规格在当前环境安装；子进程在后台执行，UI 不阻塞。
+    /// 按安装规格在当前环境安装；子进程在后台执行，仅安装项进入忙碌态，UI 不阻塞整表。
     fn install_spec(&mut self, env: PythonEnvironment, spec: String, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || self.installing.is_some() {
             return;
         }
-        self.busy = true;
+        self.installing = Some(spec.clone());
         self.set_status(format!("正在安装 {spec}…"), StatusTone::Working);
         cx.notify();
 
@@ -619,7 +635,7 @@ impl PipPanel {
                 .spawn(async move { service.install(&env.python_path, &spec, &env.manager) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.busy = false;
+                this.installing = None;
                 if output.success() {
                     this.set_status(format!("安装完成：{spec_label}"), StatusTone::Info);
                     this.load_packages(cx);
@@ -717,11 +733,11 @@ impl PipPanel {
             cx.notify();
             return;
         };
-        if self.busy {
+        if self.busy || self.installing.is_some() {
             return;
         }
         let pkg_name = pkg.name.clone();
-        self.busy = true;
+        self.installing = Some(pkg_name.clone());
         self.set_status(format!("正在卸载 {pkg_name}…"), StatusTone::Working);
         cx.notify();
 
@@ -732,7 +748,7 @@ impl PipPanel {
                 .spawn(async move { service.uninstall(&env.python_path, &pkg.name, &env.manager) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.busy = false;
+                this.installing = None;
                 if output.success() {
                     this.set_status(format!("已卸载：{pkg_name}"), StatusTone::Info);
                     this.load_packages(cx);
@@ -832,9 +848,7 @@ impl PipPanel {
                         .map(|s| s.cache_size.clone())
                         .unwrap_or_default();
                     let busy = snapshot.as_ref().map(|s| s.cache_busy).unwrap_or(false);
-                    let message = snapshot
-                        .as_ref()
-                        .and_then(|s| s.cache_message.clone());
+                    let message = snapshot.as_ref().and_then(|s| s.cache_message.clone());
 
                     let mut content = body.gap_3();
                     content = content.child(
@@ -925,6 +939,133 @@ impl PipPanel {
                         )
                 })
         });
+    }
+
+    /// 打开环境信息对话框：后台自省解释器与 uv 版本，结构化展示。
+    fn open_env_info_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(env) = self.current_env().cloned() else {
+            self.set_status("请先选择环境", StatusTone::Info);
+            cx.notify();
+            return;
+        };
+        self.info_busy = true;
+        self.info = None;
+        self.info_uv = String::new();
+        self.info_error = None;
+
+        let service = self.package_service.clone();
+        let env_path = env.python_path.clone();
+        cx.spawn(async move |this, cx| {
+            let inspect = service.inspect(&env_path);
+            let uv = service.uv_version();
+            let _ = this.update(cx, |this, cx| {
+                let mut errors: Vec<String> = Vec::new();
+                match inspect {
+                    Ok(inspect) => this.info = Some(inspect),
+                    Err(err) => errors.push(err),
+                }
+                this.info_uv = non_blank(&uv.stdout)
+                    .or_else(|| non_blank(&uv.stderr))
+                    .unwrap_or_default()
+                    .to_string();
+                if !uv.success() && this.info_uv.is_empty() {
+                    errors.push("uv 版本不可用".to_string());
+                }
+                this.info_error = if errors.is_empty() {
+                    None
+                } else {
+                    Some(errors.join("；"))
+                };
+                this.info_busy = false;
+                cx.notify();
+            });
+        })
+        .detach();
+
+        let weak = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _window, _cx| {
+            let weak_c = weak.clone();
+            dialog
+                .title("环境信息")
+                .width(px(660.))
+                .content(move |body, _window, cx| {
+                    let snapshot = weak_c.upgrade().map(|entity| entity.read(cx));
+                    let busy = snapshot.as_ref().map(|s| s.info_busy).unwrap_or(true);
+                    let info = snapshot.as_ref().and_then(|s| s.info.clone());
+                    let uv = snapshot
+                        .as_ref()
+                        .map(|s| s.info_uv.clone())
+                        .unwrap_or_default();
+                    let error = snapshot.as_ref().and_then(|s| s.info_error.clone());
+                    let env_name = snapshot
+                        .as_ref()
+                        .and_then(|s| s.current_env().map(|e| e.name.clone()))
+                        .unwrap_or_default();
+
+                    let mut content = body.gap_3();
+                    if busy && info.is_none() {
+                        content = content.child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(Spinner::new().xsmall())
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("正在读取环境信息…"),
+                                ),
+                        );
+                    }
+                    if let Some(err) = error {
+                        content =
+                            content.child(div().text_xs().text_color(cx.theme().danger).child(err));
+                    }
+                    if let Some(info) = info {
+                        content = content.child(Self::render_info_fields(&info, &env_name, &uv));
+                    }
+                    content
+                })
+                .footer(
+                    DialogFooter::new()
+                        .child(DialogClose::new().trigger(|b| b.outline().label("关闭"))),
+                )
+        });
+    }
+
+    /// 环境信息键值行：字段与来源见调研结论；拿不到的值显示占位，不编造。
+    fn render_info_fields(info: &EnvInspect, env_name: &str, uv: &str) -> AnyElement {
+        // let index = UvConfigService::load()
+        //     .map(|cfg| cfg.default_index)
+        //     .unwrap_or_default();
+        let is_venv = info.is_virtual_env();
+        let arch_bits = format!("{} · {} 位", info.architecture, info.pointer_bits);
+        let rows = vec![
+            DescriptionItem::new("名  称").value(env_name.to_string()),
+            DescriptionItem::new("解释器").value(info.executable.clone()),
+            DescriptionItem::new("实  现").value(display_impl(&info.implementation)),
+            DescriptionItem::new("版  本").value(info.python_version.clone()),
+            DescriptionItem::new("架构/位数").value(arch_bits),
+            DescriptionItem::new("目  录").value(if is_venv {
+                info.prefix.clone()
+            } else {
+                "—（系统环境）".into()
+            }),
+            DescriptionItem::new("是否系统环境").value(if is_venv { "否" } else { "是" }),
+            DescriptionItem::new("uv 版本").value(if uv.trim().is_empty() {
+                "不可用".into()
+            } else {
+                uv.to_string()
+            }),
+            // DescriptionItem::new("当前主镜像 index-url").value(
+            //     if index.trim().is_empty() { "未配置".into() } else { index }
+            // ),
+        ];
+        DescriptionList::horizontal()
+            // .bordered(false)
+            .columns(1)
+            .children(rows)
+            .into_any_element()
     }
 
     /// 后台读取缓存目录与大小，回写对话框状态。
@@ -1137,6 +1278,7 @@ impl PipPanel {
         h_flex()
             .items_center()
             .gap_2()
+            .child("环境".into_any_element())
             .child(self.render_env_selector(cx))
             .child(div().flex_1())
             .child(
@@ -1165,20 +1307,12 @@ impl PipPanel {
                             .disabled(self.selected_env.is_none())
                             .on_click(cx.listener(|this, _, _, cx| this.remove_selected(cx))),
                     )
-                    .child(
-                        Button::new("cache-env")
-                            .ghost()
-                            .label("缓存")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_cache_dialog(window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("info-env")
-                            .ghost()
-                            .disabled(true)
-                            .label("环境信息 · 占位"),
-                    ),
+                    .child(Button::new("cache-env").ghost().label("缓存").on_click(
+                        cx.listener(|this, _, window, cx| this.open_cache_dialog(window, cx)),
+                    ))
+                    .child(Button::new("info-env").ghost().label("环境信息").on_click(
+                        cx.listener(|this, _, window, cx| this.open_env_info_dialog(window, cx)),
+                    )),
             )
     }
 
@@ -1193,6 +1327,7 @@ impl PipPanel {
         let trigger = Button::new("env-selector")
             .primary()
             .large()
+            .min_w(px(260.))
             .label(label)
             .disabled(self.envs.is_empty())
             .dropdown_caret(true);
@@ -1251,7 +1386,10 @@ impl PipPanel {
                 Button::new("install-pkg")
                     .primary()
                     .label("安装")
-                    .disabled(self.selected_env.is_none() || self.busy)
+                    .disabled(self.selected_env.is_none() || self.busy || self.installing.is_some())
+                    .when(self.installing.is_some(), |this| {
+                        this.child(Spinner::new().xsmall())
+                    })
                     .on_click(
                         cx.listener(|this, _, window, cx| this.open_install_dialog(window, cx)),
                     ),
@@ -1260,7 +1398,12 @@ impl PipPanel {
                 Button::new("upgrade-pkg")
                     .ghost()
                     .label("升级")
-                    .disabled(self.selected_package.is_none() || self.busy)
+                    .disabled(
+                        self.selected_package.is_none() || self.busy || self.upgrading.is_some(),
+                    )
+                    .when(self.upgrading.is_some(), |this| {
+                        this.child(Spinner::new().xsmall())
+                    })
                     .on_click(cx.listener(|this, _, _, cx| {
                         let Some(idx) = this.selected_package else {
                             return;
@@ -1277,9 +1420,13 @@ impl PipPanel {
             .child(
                 Button::new("uninstall-pkg")
                     .danger()
-                    .ghost()
                     .label("卸载")
-                    .disabled(self.selected_package.is_none() || self.busy)
+                    .disabled(
+                        self.selected_package.is_none() || self.busy || self.installing.is_some(),
+                    )
+                    .when(self.installing.is_some(), |this| {
+                        this.child(Spinner::new().xsmall())
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.uninstall_package(cx))),
             )
     }
@@ -1363,11 +1510,24 @@ impl PipPanel {
         let upgradable = pkg.upgradable();
         let latest = pkg.latest_version.clone().unwrap_or_else(|| "—".into());
         let location = pkg.location.clone().unwrap_or_else(|| "—".into());
-        let row_busy = self
+        let upgrading_row = self
             .upgrading
             .as_deref()
             .map(|name| same_path(name, &pkg.name))
             .unwrap_or(false);
+        let uninstalling_row = self
+            .installing
+            .as_deref()
+            .map(|name| same_path(name, &pkg.name))
+            .unwrap_or(false);
+        let row_busy = upgrading_row || uninstalling_row;
+        let row_status = if upgrading_row {
+            Some("升级中")
+        } else if uninstalling_row {
+            Some("卸载中")
+        } else {
+            None
+        };
 
         h_flex()
             .id(("pkg", idx))
@@ -1396,7 +1556,16 @@ impl PipPanel {
                     .text_color(cx.theme().muted_foreground)
                     .child(location),
             )
-            .child(div().w(px(80.)).child(self.render_status(pkg, cx)))
+            .child(
+                div().w(px(80.)).child(match row_status {
+                    Some(text) => div()
+                        .text_xs()
+                        .text_color(cx.theme().accent)
+                        .child(text)
+                        .into_any_element(),
+                    None => self.render_status(pkg, cx),
+                }),
+            )
             .child(
                 div()
                     .w(px(130.))
@@ -1407,8 +1576,9 @@ impl PipPanel {
                         Button::new(("row-upgrade", idx))
                             .ghost()
                             .xsmall()
-                            .label(if row_busy { "升级中" } else { "升级" })
+                            .label(if upgrading_row { "升级中" } else { "升级" })
                             .disabled(!upgradable || row_busy || self.busy)
+                            .when(row_busy, |this| this.child(Spinner::new().xsmall()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.select_package(idx, cx);
                                 let Some(env) = this.current_env().cloned() else {
@@ -1425,6 +1595,7 @@ impl PipPanel {
                             .ghost()
                             .xsmall()
                             .label("详情")
+                            .disabled(row_busy || self.busy)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.select_package(idx, cx);
                                 let Some(env) = this.current_env().cloned() else {
@@ -1474,35 +1645,36 @@ impl PipPanel {
         };
         // 底部栏需要显式高度并禁止收缩：本布局引擎中自适应高度的 flex 子项会被压缩到 0，
         // 参考 GPUI 自带的 BottomBarDemo（h(40) + size_full）。
-        div()
-            .h(px(28.))
-            .flex_shrink_0()
-            .child(
-                StatusBar::new()
-                    .size_full()
-                    .left(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .when(self.busy || self.outdated_busy, |this| {
-                                this.child(Spinner::new().xsmall())
-                            })
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(status_color)
-                                    .child(self.status.clone()),
-                            ),
-                    )
-                    .right(
-                        h_flex()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(div().child(format!("环境 {}", self.envs.len())))
-                            .child(div().child(format!("包 {}", self.packages.len()))),
-                    ),
-            )
+        div().h(px(28.)).flex_shrink_0().child(
+            StatusBar::new()
+                .size_full()
+                .left(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .when(
+                            self.busy
+                                || self.outdated_busy
+                                || self.upgrading.is_some()
+                                || self.installing.is_some(),
+                            |this| this.child(Spinner::new().xsmall()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(status_color)
+                                .child(self.status.clone()),
+                        ),
+                )
+                .right(
+                    h_flex()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(div().child(format!("环境 {}", self.envs.len())))
+                        .child(div().child(format!("包 {}", self.packages.len()))),
+                ),
+        )
     }
 }
 
@@ -1523,5 +1695,23 @@ fn dir_or_placeholder(value: &str) -> String {
         "—".into()
     } else {
         value.to_string()
+    }
+}
+
+fn non_blank(text: &str) -> Option<&str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+/// 自省拿到的实现名映射为可读名称；未识别的原样保留。
+fn display_impl(raw: &str) -> String {
+    match raw {
+        "cpython" => "CPython".into(),
+        "pypy" => "PyPy".into(),
+        other => other.to_string(),
     }
 }
