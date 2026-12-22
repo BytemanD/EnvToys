@@ -25,7 +25,9 @@ use crate::app::preferences::{service_path_row, ServiceField, PreferencesPanel};
 use crate::core::elevation::is_elevated;
 use crate::core::module_prefs::{ModulePref, ModulePrefStore, ModulePrefsState};
 use crate::core::paths::AppPaths;
-use crate::core::plugin::PluginMeta;
+use crate::core::plugin::{
+    GROUP_MIDDLEWARE, GROUP_RUNTIME, GROUP_STORAGE, PluginIcon, PluginMeta,
+};
 use crate::core::preferences::{ACCENT_PALETTES, PrefThemeMode};
 use crate::plugins::jdk::view::JdkPanel;
 use crate::plugins::nacos::view::NacosPanel;
@@ -173,6 +175,14 @@ fn sync_module_prefs(store: &ModulePrefStore) -> ModulePrefsState {
     state
 }
 
+/// 按图标来源构建 Kit `Icon`：品牌 SVG 走裸字节数据，其余走内置 Lucide。
+fn plugin_icon(icon: PluginIcon) -> Icon {
+    match icon {
+        PluginIcon::Kit(name) => Icon::new(name),
+        PluginIcon::Brand(bytes) => Icon::default().data(bytes),
+    }
+}
+
 /// 按「置顶优先 → 排序值 → 注册表默认顺序」排列所有已登记模块。
 fn sorted_module_pairs(
     state: &ModulePrefsState,
@@ -266,21 +276,44 @@ impl Render for Workbench {
 impl Workbench {
     /// 标准 Sidebar：header 真实 Input，主体分组菜单，footer 放置设置条目。
     fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mut menu = SidebarMenu::new();
+        // 侧栏按固定分组收纳可见模块；搜索过滤后为空的分组整组隐藏。
+        const GROUP_ORDER: [&str; 3] = [GROUP_RUNTIME, GROUP_MIDDLEWARE, GROUP_STORAGE];
+        let mut buckets: Vec<(&'static str, Vec<PluginMeta>)> = GROUP_ORDER
+            .iter()
+            .map(|group| (*group, Vec::new()))
+            .collect();
         for meta in self.sidebar_modules() {
-            let selected = !self.show_settings && self.selected == meta.id;
-            let id = meta.id;
-            let mut item = SidebarMenuItem::new(meta.name)
-                .id(id)
-                .icon(Icon::new(meta.icon).size(px(15.)))
-                .active(selected)
-                .on_click(cx.listener(move |this, _, _, cx| this.select_plugin(id, cx)));
-            if !meta.built {
-                item =
-                    item.suffix(|_window, _cx| Tag::secondary().small().child(div().child("占位")));
+            if let Some(bucket) = buckets.iter_mut().find(|(group, _)| *group == meta.group) {
+                bucket.1.push(meta);
+            } else {
+                buckets.push((meta.group, vec![meta]));
             }
-            menu = menu.child(item);
         }
+
+        let groups: Vec<SidebarGroup<SidebarMenu>> = buckets
+            .into_iter()
+            .filter(|(_, metas)| !metas.is_empty())
+            .map(|(label, metas)| {
+                let mut menu = SidebarMenu::new();
+                for meta in metas {
+                    let selected = !self.show_settings && self.selected == meta.id;
+                    let id = meta.id;
+                    let mut item = SidebarMenuItem::new(meta.name)
+                        .id(id)
+                        .icon(plugin_icon(meta.icon).size(px(15.)))
+                        .active(selected)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_plugin(id, cx)
+                        }));
+                    if !meta.built {
+                        item = item
+                            .suffix(|_window, _cx| Tag::secondary().small().child(div().child("占位")));
+                    }
+                    menu = menu.child(item);
+                }
+                SidebarGroup::new(label).child(menu)
+            })
+            .collect();
 
         let elevated = is_elevated();
         let permission_tag = move |_window: &mut Window, _cx: &mut App| {
@@ -318,7 +351,7 @@ impl Workbench {
                     .flex_1()
                     .child(Input::new(&self.search_input).aria_label("搜索模块")),
             )
-            .child(SidebarGroup::new("模块").child(menu))
+            .children(groups)
             .footer(footer)
             .into_any_element()
     }
@@ -357,7 +390,7 @@ impl Workbench {
             .gap_2()
             .p_4()
             .child(
-                Icon::new(meta.icon)
+                plugin_icon(meta.icon)
                     .size(px(36.))
                     .text_color(cx.theme().muted_foreground),
             )

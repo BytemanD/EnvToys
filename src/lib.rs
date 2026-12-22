@@ -6,5 +6,6 @@
 //! - [`app`] composes plugins into the desktop shell and owns window/bootstrap concerns.
 
 pub mod app;
+pub mod components;
 pub mod core;
 pub mod plugins;

@@ -126,6 +126,9 @@ pub(crate) fn apply_neutral_palette(theme: &mut Theme) {
     c.danger = palette::danger();
     c.warning = palette::warning();
     c.success = palette::success();
+    // 分区卡片底色：深色取次级面板，浅色取卡片层，保证与页面背景都有分层。
+    c.group_box = if dark { panel } else { card };
+    c.group_box_foreground = foreground;
 }
 
 pub fn run() {
