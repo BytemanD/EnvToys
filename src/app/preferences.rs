@@ -97,6 +97,18 @@ impl PreferencesPanel {
         &self.service.java_home
     }
 
+    /// GitHub 加速镜像开关（供偏好页渲染读取）。
+    pub fn gh_proxy_enabled(&self) -> bool {
+        self.service.gh_proxy_enabled
+    }
+
+    /// 切换 GitHub 加速镜像开关并落库。
+    pub fn set_gh_proxy(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.service.gh_proxy_enabled = enabled;
+        self.service.save();
+        cx.notify();
+    }
+
     /// 文件 / 目录选择在后台执行，回填后写回同一 SQLite 键值表。
     pub(crate) fn pick_service(&mut self, field: ServiceField, cx: &mut Context<Self>) {
         let current = match field {
@@ -192,6 +204,7 @@ impl Render for PreferencesPanel {
         let winsw_value = self.service.winsw_exe.clone();
         let weak_java = weak.clone();
         let java_value = self.service.java_home.clone();
+        let weak_proxy = weak.clone();
 
         let settings = Settings::new("envtoys-preferences")
             .searchable(false)
@@ -224,7 +237,7 @@ impl Render for PreferencesPanel {
             )
             .page(
                 SettingPage::new("通用配置")
-                    .description("部署目录、服务封装工具与 JDK 等通用运行环境配置；保存到本地数据库。")
+                    .description("存储目录、服务封装工具与 JDK 等通用运行环境配置；保存到本地数据库。")
                     .group(
                         SettingGroup::new()
                             .title("部署与运行环境")
@@ -281,6 +294,23 @@ impl Render for PreferencesPanel {
                                     }),
                                 )
                                 .description("运行服务所需 JDK 目录，写入服务配置 xml"),
+                            )
+                            .item(
+                                SettingItem::new(
+                                    "GitHub 加速镜像",
+                                    {
+                                        let w = weak_proxy.clone();
+                                        SettingField::switch(
+                                            move |app| w.upgrade().map(|e| e.read(app).gh_proxy_enabled()).unwrap_or(true),
+                                            move |enabled, cx| {
+                                                if let Some(this) = weak_proxy.upgrade() {
+                                                    this.update(cx, |this, cx| this.set_gh_proxy(enabled, cx));
+                                                }
+                                            },
+                                        )
+                                    },
+                                )
+                                .description("从 GitHub Releases 下载归档时优先走加速镜像，失败自动回退原址"),
                             ),
                     ),
             );

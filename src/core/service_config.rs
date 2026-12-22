@@ -14,6 +14,7 @@ use crate::core::paths::AppPaths;
 const KEY_STORAGE_DIR: &str = "storage.dir";
 const KEY_WINSW_EXE: &str = "service.winsw_exe";
 const KEY_JAVA_HOME: &str = "service.java_home";
+const KEY_GH_PROXY_ENABLED: &str = "service.gh_proxy_enabled";
 
 /// 旧「部署目录」键：其值是 `<存储目录>/apps`，迁移为存储目录时需剥去 `apps`。
 const LEGACY_DEPLOY_ROOT: &str = "deploy.root";
@@ -31,6 +32,8 @@ pub struct ServiceConfig {
     pub winsw_exe: String,
     /// JDK 目录（写入服务 xml 的 `JAVA_HOME` 环境变量）。
     pub java_home: String,
+    /// 是否通过 GitHub 加速镜像下载 GitHub Releases 归档（如 Temurin JDK）。
+    pub gh_proxy_enabled: bool,
 }
 
 impl Default for ServiceConfig {
@@ -43,6 +46,7 @@ impl Default for ServiceConfig {
             storage_dir: root,
             winsw_exe: String::new(),
             java_home: String::new(),
+            gh_proxy_enabled: true,
         }
     }
 }
@@ -73,6 +77,10 @@ impl ServiceConfig {
             storage_dir,
             winsw_exe: pick(KEY_WINSW_EXE, LEGACY_WINSW_EXE).unwrap_or_default(),
             java_home: pick(KEY_JAVA_HOME, LEGACY_JAVA_HOME).unwrap_or_default(),
+            gh_proxy_enabled: db
+                .pref_get(KEY_GH_PROXY_ENABLED)
+                .map(|v| parse_bool(&v))
+                .unwrap_or(true),
         }
     }
 
@@ -81,9 +89,15 @@ impl ServiceConfig {
         let Ok(db) = AppDatabase::open(AppPaths::discover().db_file()) else {
             return;
         };
+        self.save_to_db(&db);
+    }
+
+    /// 写入指定数据库实例（供测试注入临时库）。
+    fn save_to_db(&self, db: &AppDatabase) {
         let _ = db.pref_set(KEY_STORAGE_DIR, &self.storage_dir);
         let _ = db.pref_set(KEY_WINSW_EXE, &self.winsw_exe);
         let _ = db.pref_set(KEY_JAVA_HOME, &self.java_home);
+        let _ = db.pref_set(KEY_GH_PROXY_ENABLED, if self.gh_proxy_enabled { "true" } else { "false" });
     }
 
     /// 存储目录的 PathBuf 形态。
@@ -110,6 +124,10 @@ impl ServiceConfig {
 
 fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.trim().is_empty())
+}
+
+fn parse_bool(value: &str) -> bool {
+    !matches!(value.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no" | "off")
 }
 
 /// 旧部署目录形如 `xxxx\apps`；剥去末尾 `apps` 段得到存储目录 `xxxx`。
@@ -212,6 +230,23 @@ mod tests {
         assert_eq!(cfg.deploy_root_path(), PathBuf::from("D:\\Legacy\\apps"));
         assert_eq!(cfg.winsw_exe, "D:\\Legacy\\WinSW.exe");
         assert_eq!(cfg.java_home, "D:\\Legacy\\jdk");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gh_proxy_switch_defaults_on_and_roundtrips() {
+        let dir = temp_dir("gh-proxy");
+        let db = AppDatabase::open(dir.join("envtoys.db")).expect("open db");
+        assert!(ServiceConfig::load_from(&db).gh_proxy_enabled);
+
+        let mut cfg = ServiceConfig::load_from(&db);
+        cfg.gh_proxy_enabled = false;
+        cfg.save_to_db(&db);
+        assert!(!ServiceConfig::load_from(&db).gh_proxy_enabled);
+
+        cfg.gh_proxy_enabled = true;
+        cfg.save_to_db(&db);
+        assert!(ServiceConfig::load_from(&db).gh_proxy_enabled);
         let _ = fs::remove_dir_all(&dir);
     }
 

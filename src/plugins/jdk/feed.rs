@@ -13,6 +13,9 @@ use crate::plugins::jdk::models::{JdkRelease, install_id};
 pub const ADOPTIUM_RELEASES_URL: &str = "https://api.adoptium.net/v3/info/available_releases";
 pub const ADOPTIUM_VENDOR: &str = "Temurin";
 
+/// 目录可展示的最低主版本号；低于此版本（如 8/11/16）不在在线目录中列出。
+pub const MIN_MAJOR: u32 = 17;
+
 fn http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
@@ -64,7 +67,12 @@ pub fn parse_available_majors(root: &Value) -> Result<Vec<u32>, String> {
     let mut majors: Vec<u32> = root
         .get("available_releases")
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_u64).filter_map(|n| u32::try_from(n).ok()).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_u64)
+                .filter_map(|n| u32::try_from(n).ok())
+                .collect()
+        })
         .unwrap_or_default();
     if majors.is_empty() {
         return Err("目录源未返回可用 JDK 版本".to_string());
@@ -150,8 +158,8 @@ mod tests {
 
     #[test]
     fn parse_available_majors_sorts_descending_and_dedups() {
-        let root = json!({ "available_releases": [8, 21, 17, 21, 11] });
-        assert_eq!(parse_available_majors(&root).unwrap(), vec![21, 17, 11, 8]);
+        let root = json!({ "available_releases": [8, 21, 17, 21, 11, 16] });
+        assert_eq!(parse_available_majors(&root).unwrap(), vec![21, 17, 16, 11, 8]);
         assert!(parse_available_majors(&json!({})).is_err());
     }
 

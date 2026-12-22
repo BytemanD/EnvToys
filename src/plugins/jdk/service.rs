@@ -16,6 +16,7 @@ use zip::ZipArchive;
 
 use crate::core::archive::{common_top_dir, extract_zip};
 use crate::core::command::run_command_with_timeout;
+use crate::core::gh_proxy::download_candidates;
 use crate::core::service_config::ServiceConfig;
 use crate::plugins::jdk::config_service::JdkConfig;
 use crate::plugins::jdk::feed::is_sha256_hex;
@@ -32,7 +33,7 @@ const DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(300);
 #[derive(Debug, Clone)]
 pub struct JdkService {
     store: JdkStore,
-    /// 仅用于单测注入临时安装根；正常运行时始终动态读取应用「部署根目录」。
+    /// 仅用于单测注入临时安装根；正常运行时始终动态读取「存储目录」下的 `apps/jdks`。
     config_override: Option<JdkConfig>,
 }
 
@@ -58,7 +59,7 @@ impl JdkService {
         }
     }
 
-    /// 当前有效 JDK 安装根目录（`<部署根目录>/jdks`）。
+    /// 当前有效 JDK 安装根目录（`<存储目录>/apps/jdks`）。
     pub fn install_root(&self) -> PathBuf {
         self.config_override
             .clone()
@@ -91,77 +92,134 @@ impl JdkService {
 
     /// 安装一条 JDK 归档（在线下载或本地 zip）。成功后写入 SQLite，若尚无默认 JDK 则自动设为默认。
     pub fn install(&self, release: &JdkRelease) -> Result<JdkInstall, String> {
+        let prep = self.prepare_archive(release)?;
+        self.install_from_archive(release, prep)
+    }
+
+    /// 第一阶段：校验条目、准备安装目录并下载（或读取本地）归档，完成大小 / SHA-256 校验。
+    /// 返回的 [`PreparedArchive`] 交给 [`Self::install_from_archive`] 完成解压落盘。
+    pub fn prepare_archive(&self, release: &JdkRelease) -> Result<PreparedArchive, String> {
+        tracing::info!(
+            version = %release.version,
+            archive = %release.archive_name,
+            "jdk install: prepare start"
+        );
         let local_archive = validate_release(release)?;
         let root = self.install_root();
-        fs::create_dir_all(&root).map_err(|e| format!("创建 JDK 安装根目录失败: {e}"))?;
+        tracing::info!(root = %root.display(), "jdk install: resolved install root");
+        fs::create_dir_all(&root).map_err(|e| {
+            tracing::error!(root = %root.display(), error = %e, "jdk install: create root dir failed");
+            format!("创建 JDK 安装根目录失败: {e}")
+        })?;
 
         let name = unique_dir_name(&root, &self.store, &release.id);
         let install_dir = root.join(&name);
         let nanos = now_nanos();
         let staging = root.join(format!(".{name}-staging-{nanos}"));
         let temp_zip = env::temp_dir().join(format!("envtoys-jdk-{name}-{nanos}.zip"));
+        tracing::debug!(install_dir = %install_dir.display(), staging = %staging.display(), "jdk install: staging planned");
 
         let mut cleanup = Cleanup::new();
         cleanup.push(staging.clone());
 
         let (archive_path, size, hash, downloaded) = if let Some(path) = local_archive {
+            tracing::info!(path = %path.display(), "jdk install: has local archive");
             let (size, hash) = hash_file(&path)?;
             (path, size, hash, false)
         } else {
-            let url = release.url.as_str();
             let agent = ureq::AgentBuilder::new()
                 .timeout_connect(DOWNLOAD_CONNECT_TIMEOUT)
                 .timeout_read(DOWNLOAD_READ_TIMEOUT)
                 .timeout_write(DOWNLOAD_READ_TIMEOUT)
                 .build();
-            let response = agent
-                .get(url)
-                .call()
-                .map_err(|err| format!("下载 JDK 归档失败: {err}"))?;
+            let proxy_enabled = ServiceConfig::load().gh_proxy_enabled;
+            let candidates = download_candidates(release.url.as_str(), proxy_enabled);
+            tracing::info!(
+                url = %release.url,
+                proxy_enabled,
+                candidates = candidates.len(),
+                "jdk install: starting download"
+            );
+            let (size, hash) = download_to_temp(&agent, &candidates, &temp_zip)?;
             cleanup.push(temp_zip.clone());
-            let (size, hash) = stream_to_file_and_hash(&mut response.into_reader(), &temp_zip)?;
             (temp_zip, size, hash, true)
         };
 
+        tracing::info!(size, hash = %hash, "jdk install: archive staged; checksum step");
         if release.size > 0 && size != release.size {
+            tracing::error!(expected = release.size, actual = size, "jdk install: size mismatch");
             return Err(format!(
                 "归档大小校验失败：期望 {} 字节，实际 {} 字节",
                 release.size, size
             ));
         }
         if !release.sha256.is_empty() && hash != release.sha256 {
+            tracing::error!(expected = %release.sha256, actual = %hash, "jdk install: sha256 mismatch");
             return Err("SHA-256 校验失败：归档可能损坏或被篡改".to_string());
         }
 
-        let archive_file = File::open(&archive_path).map_err(|e| format!("打开归档失败: {e}"))?;
-        let mut archive = ZipArchive::new(archive_file).map_err(|e| format!("读取 zip 归档失败: {e}"))?;
-        let top = common_top_dir(&archive);
-        extract_zip(&mut archive, &staging, top.as_deref())?;
+        Ok(PreparedArchive {
+            archive_path,
+            hash,
+            downloaded,
+            staging,
+            install_dir,
+            cleanup,
+        })
+    }
 
-        let extracted_home = resolve_java_home(&staging).ok_or_else(|| {
+    /// 第二阶段：从已校验归档解压、探测版本并原子落盘，写入 SQLite。
+    pub fn install_from_archive(
+        &self,
+        release: &JdkRelease,
+        mut prep: PreparedArchive,
+    ) -> Result<JdkInstall, String> {
+        let archive_file = File::open(&prep.archive_path).map_err(|e| {
+            tracing::error!(path = %prep.archive_path.display(), error = %e, "jdk install: open archive failed");
+            format!("打开归档失败: {e}")
+        })?;
+        let mut archive = ZipArchive::new(archive_file).map_err(|e| {
+            tracing::error!(error = %e, "jdk install: read zip archive failed");
+            format!("读取 zip 归档失败: {e}")
+        })?;
+        let top = common_top_dir(&archive);
+        tracing::info!(top = ?top, staging = %prep.staging.display(), "jdk install: extracting archive");
+        extract_zip(&mut archive, &prep.staging, top.as_deref())?;
+
+        let extracted_home = resolve_java_home(&prep.staging).ok_or_else(|| {
+            tracing::error!(staging = %prep.staging.display(), "jdk install: java home not found after extract");
             "归档中未找到 bin/java 与 bin/javac，不是可用的 JDK zip".to_string()
         })?;
-        let home_rel = extracted_home.strip_prefix(&staging).unwrap_or(Path::new(""));
-        let java_home_final = install_dir.join(home_rel);
+        let home_rel = extracted_home.strip_prefix(&prep.staging).unwrap_or(Path::new(""));
+        let java_home_final = prep.install_dir.join(home_rel);
+        tracing::info!(extracted_home = %extracted_home.display(), "jdk install: java home resolved in staging");
 
         let (version, major) = probe_java_version(&extracted_home, &release.version);
-        fs::rename(&staging, &install_dir)
-            .map_err(|e| format!("安装目录落盘失败: {e}"))?;
-        if downloaded {
-            let _ = fs::remove_file(&archive_path);
+        tracing::info!(version = %version, major, "jdk install: probed java version");
+        tracing::info!(from = %prep.staging.display(), to = %prep.install_dir.display(), "jdk install: renaming staging to install dir");
+        fs::rename(&prep.staging, &prep.install_dir)
+            .map_err(|e| {
+                tracing::error!(error = %e, from = %prep.staging.display(), to = %prep.install_dir.display(), "jdk install: rename/relocate failed");
+                format!("安装目录落盘失败: {e}")
+            })?;
+        if prep.downloaded {
+            let _ = fs::remove_file(&prep.archive_path);
         }
-        cleanup.disarm();
+        prep.cleanup.disarm();
 
-        let id = name.to_ascii_lowercase();
+        let id = prep.install_dir.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("jdk")
+            .to_ascii_lowercase();
         let mut install = JdkInstall {
             id,
             vendor: release.vendor.clone(),
             version,
             major,
-            install_dir: install_dir.to_string_lossy().to_string(),
+            install_dir: prep.install_dir.to_string_lossy().to_string(),
             java_home: java_home_final.to_string_lossy().to_string(),
             source_url: release.url.clone(),
-            sha256: hash,
+            sha256: prep.hash,
             is_default: false,
             managed: true,
             created_at: now_epoch_secs(),
@@ -171,6 +229,7 @@ impl JdkService {
             let _ = self.store.set_default(&install.id);
             install.is_default = true;
         }
+        tracing::info!(id = %install.id, java_home = %install.java_home, "jdk install: completed");
         Ok(install)
     }
 
@@ -279,21 +338,96 @@ pub fn is_managed_dir_under_root(dir: &Path, root: &Path) -> bool {
         && root.components().all(|c| !matches!(c, Component::ParentDir))
 }
 
+/// 候选开始持续下载后，若在该窗口内没有读到任何新数据则判定为“卡住”，切到下一个候选。
+const STALL_WINDOW: Duration = Duration::from_secs(20);
+
+/// 低速判定窗口：在 `SLOW_WINDOW` 内累计下载量低于 `MIN_BYTES_PER_WINDOW` 即视为龟速，切下一候选。
+const SLOW_WINDOW: Duration = Duration::from_secs(10);
+/// 低速窗口内最少应下载的字节数（约 250 KB/s；代理快时可达 1 MB/s，200 KB/s 也判为偏低）。
+const MIN_BYTES_PER_WINDOW: u64 = 250 * 1024 * 10;
+
+/// 按候选地址顺序下载归档到临时文件，任一候选成功即返回；全部失败才报错。
+/// 单个候选在 `STALL_WINDOW` 内读不到新数据视为卡死；在 `SLOW_WINDOW` 内流量过低视为龟速，
+/// 均中断并回退下一候选。
+fn download_to_temp(
+    agent: &ureq::Agent,
+    candidates: &[String],
+    dest: &Path,
+) -> Result<(u64, String), String> {
+    let mut errors: Vec<String> = Vec::new();
+    for (idx, url) in candidates.iter().enumerate() {
+        tracing::info!(attempt = idx + 1, url, "jdk download: trying candidate");
+        match agent.get(url).call() {
+            Ok(response) => {
+                let mut reader = response.into_reader();
+                match stream_to_file_and_hash(&mut reader, dest, STALL_WINDOW, SLOW_WINDOW, MIN_BYTES_PER_WINDOW) {
+                    Ok(pair) => {
+                        tracing::info!(attempt = idx + 1, size = pair.0, "jdk download: candidate succeeded");
+                        return Ok(pair);
+                    }
+                    Err(err) => {
+                        tracing::warn!(url, error = %err, "jdk download: candidate write/stall/slow failed");
+                        errors.push(format!("{url}: {err}"));
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(url, error = %err, "jdk download: candidate request failed");
+                errors.push(format!("{url}: {err}"));
+            }
+        }
+    }
+    tracing::error!(errors = %errors.join("；"), "jdk download: all candidates failed");
+    Err(format!("所有下载源均失败：{}", errors.join("；")))
+}
+
 /// 流式写入文件并计算 size / SHA-256，避免整包读入内存。
-fn stream_to_file_and_hash<R: Read>(reader: &mut R, dest: &Path) -> Result<(u64, String), String> {
+/// - 相邻两次成功读取间隔超过 `stall_window` 视为卡死；
+/// - 一个 `slow_window` 内累计字节低于 `min_bytes_per_window` 视为龟速；
+/// 二者都返回错误以便切换候选。
+fn stream_to_file_and_hash<R: Read>(
+    reader: &mut R,
+    dest: &Path,
+    stall_window: Duration,
+    slow_window: Duration,
+    min_bytes_per_window: u64,
+) -> Result<(u64, String), String> {
     let mut file = File::create(dest).map_err(|e| format!("创建临时归档失败: {e}"))?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     let mut total = 0u64;
+    let mut last_progress = SystemTime::now();
+    let mut window_start = SystemTime::now();
+    let mut window_bytes = 0u64;
     loop {
         let n = reader.read(&mut buf).map_err(|e| format!("读取归档数据失败: {e}"))?;
         if n == 0 {
             break;
         }
+        if SystemTime::now().duration_since(last_progress).unwrap_or_default() > stall_window {
+            return Err(format!(
+                "下载在 {} 秒内无新数据，判定卡死，切换下一镜像",
+                stall_window.as_secs()
+            ));
+        }
+        last_progress = SystemTime::now();
         hasher.update(&buf[..n]);
         file.write_all(&buf[..n])
             .map_err(|e| format!("写入临时归档失败: {e}"))?;
         total += n as u64;
+        window_bytes += n as u64;
+
+        let elapsed = SystemTime::now().duration_since(window_start).unwrap_or_default();
+        if elapsed >= slow_window {
+            if window_bytes < min_bytes_per_window {
+                let kb_s = (window_bytes as f64 / 1024.0) / elapsed.as_secs_f64().max(1.0);
+                return Err(format!(
+                    "下载速度过低（约 {kb_s:.1} KB/s），判定龟速，切换下一镜像"
+                ));
+            }
+            window_start = SystemTime::now();
+            window_bytes = 0;
+        }
     }
     file.flush().map_err(|e| format!("刷新临时归档失败: {e}"))?;
     Ok((total, hex::encode(hasher.finalize())))
@@ -318,10 +452,12 @@ pub fn hash_file(path: &Path) -> Result<(u64, String), String> {
 /// 读取 `java -version` 并解析版本；拿不到时回退到发布条目的版本字符串。
 fn probe_java_version(java_home: &Path, fallback: &str) -> (String, u32) {
     let exe = java_executable(java_home);
+    tracing::info!(exe = %exe.display(), "jdk version probe: running java -version");
     let output = run_command_with_timeout(&exe, &["-version"], &[], JAVA_VERSION_TIMEOUT);
     let text = format!("{}{}", output.stdout, output.stderr);
     let version = parse_java_version(&text).unwrap_or_else(|| fallback.to_string());
     let major = parse_major(&version).unwrap_or(0);
+    tracing::info!(version = %version, major, exit_code = ?output.exit_code, "jdk version probe: result");
     (version, major)
 }
 
@@ -330,6 +466,17 @@ fn now_nanos() -> u128 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0)
+}
+
+/// 第一阶段产物：已下载 / 读取并校验通过的归档，及其暂存、落盘路径与清理句柄。
+/// 未进入第二阶段时析构会清理暂存目录与临时归档。
+pub struct PreparedArchive {
+    archive_path: PathBuf,
+    hash: String,
+    downloaded: bool,
+    staging: PathBuf,
+    install_dir: PathBuf,
+    cleanup: Cleanup,
 }
 
 /// 出错时清理临时下载与暂存目录；正常落盘后 `disarm`。

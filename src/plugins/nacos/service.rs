@@ -253,7 +253,7 @@ pub(crate) fn service_id_for(version: &str) -> String {
     format!("nacos-{cleaned}")
 }
 
-/// 版本部署目录：`<部署根>/nacos/nacos-<版本>`。
+/// 版本部署目录：`<存储目录>/apps/nacos/nacos-<版本>`。
 pub(crate) fn target_dir_for(root: &Path, version: &str) -> PathBuf {
     root.join("nacos").join(service_id_for(version))
 }
@@ -515,6 +515,7 @@ mod tests {
                 storage_dir: "D:/Apps/nacos".into(),
                 winsw_exe: "D:/Tools/WinSW.exe".into(),
                 java_home: "D:\\Users\\byteman\\.jdks\\jdk-21".into(),
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -537,6 +538,7 @@ mod tests {
                 storage_dir: String::new(),
                 winsw_exe: String::new(),
                 java_home: "C:\\JDK\\path & \"quoted\" <tag>".into(),
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -683,6 +685,7 @@ mod tests {
                 storage_dir: root.to_string_lossy().into_owned(),
                 winsw_exe: "winsw.exe".into(),
                 java_home: "C:\\jdk".into(),
+                ..Default::default()
             },
             ..Default::default()
         }

@@ -384,6 +384,7 @@ impl Workbench {
         let prefs_root = prefs.clone();
         let prefs_winsw = prefs.clone();
         let prefs_java = prefs.clone();
+        let prefs_proxy = prefs.clone();
 
         let mode_options: Vec<(SharedString, SharedString)> = PrefThemeMode::options()
             .into_iter()
@@ -577,7 +578,7 @@ impl Workbench {
             )
             .page(
                 SettingPage::new("通用配置")
-                    .description("部署目录、服务封装工具与 JDK 等通用运行环境配置；保存到本地数据库。")
+                    .description("存储目录、服务封装工具与 JDK 等通用运行环境配置；保存到本地数据库。")
                     .group(
                         SettingGroup::new()
                             .title("部署与运行环境")
@@ -643,6 +644,23 @@ impl Workbench {
                                     }),
                                 )
                                 .description("运行服务所需 JDK 目录，写入服务配置 xml"),
+                            )
+                            .item(
+                                SettingItem::new(
+                                    "GitHub 加速镜像",
+                                    {
+                                        let w = prefs_proxy.clone();
+                                        SettingField::switch(
+                                            move |app| w.upgrade().map(|e| e.read(app).gh_proxy_enabled()).unwrap_or(true),
+                                            move |enabled, cx| {
+                                                if let Some(prefs) = prefs_proxy.upgrade() {
+                                                    prefs.update(cx, |p, cx| p.set_gh_proxy(enabled, cx));
+                                                }
+                                            },
+                                        )
+                                    },
+                                )
+                                .description("从 GitHub Releases 下载归档时优先走加速镜像，失败自动回退原址"),
                             ),
                     ),
             );

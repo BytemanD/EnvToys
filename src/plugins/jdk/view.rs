@@ -19,7 +19,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Window, div, px};
 
-use crate::plugins::jdk::feed;
+use crate::plugins::jdk::feed::{self, MIN_MAJOR};
 use crate::plugins::jdk::models::{JdkInstall, JdkRelease, parse_major, size_label};
 use crate::plugins::jdk::service::JdkService;
 
@@ -38,8 +38,10 @@ pub struct JdkPanel {
     service: JdkService,
     installs: Vec<JdkInstall>,
     selected: Option<usize>,
-    /// 在线目录可用主版本（降序）。
+    /// 可用主版本（降序，含低于 `MIN_MAJOR` 的旧版本）。
     majors: Vec<u32>,
+    /// 是否展开显示旧版本（低于 `MIN_MAJOR`）。
+    majors_expanded: bool,
     selected_major: u32,
     releases: Vec<JdkRelease>,
     catalog_loading: bool,
@@ -66,6 +68,7 @@ impl JdkPanel {
             installs,
             selected: None,
             majors: Vec::new(),
+            majors_expanded: false,
             selected_major: 21,
             releases: Vec::new(),
             catalog_loading: false,
@@ -118,7 +121,7 @@ impl JdkPanel {
                     }
                     Err(err) => {
                         this.catalog_error = Some(err.clone());
-                        this.set_status(format!("获取在线目录失败：{err}"), StatusTone::Warning);
+                        this.set_status(format!("获取在线版本失败：{err}"), StatusTone::Warning);
                         cx.notify();
                     }
                 }
@@ -133,6 +136,11 @@ impl JdkPanel {
         }
         self.selected_major = major;
         self.load_releases(cx);
+    }
+
+    fn toggle_majors_expanded(&mut self, cx: &mut Context<Self>) {
+        self.majors_expanded = !self.majors_expanded;
+        cx.notify();
     }
 
     fn load_releases(&mut self, cx: &mut Context<Self>) {
@@ -151,7 +159,7 @@ impl JdkPanel {
                     Ok(releases) => {
                         this.releases = releases;
                         this.set_status(
-                            format!("已加载 JDK {major} 在线目录（Temurin zip）"),
+                            format!("已加载 JDK {major} 在线版本（Temurin zip）"),
                             StatusTone::Info,
                         );
                     }
@@ -188,14 +196,44 @@ impl JdkPanel {
         }
         let key = release.id.clone();
         self.pending = Some(key.clone());
-        self.set_status(format!("正在安装 {}…", release.display_name()), StatusTone::Working);
+        let is_local = release.url.is_empty();
+        let initial = if is_local {
+            format!("正在读取本地归档并校验… {}", release.display_name())
+        } else {
+            format!("正在下载归档（镜像加速）… {}", release.display_name())
+        };
+        self.set_status(initial, StatusTone::Working);
         cx.notify();
 
-        let service = self.service.clone();
+        let service1 = self.service.clone();
+        let service2 = self.service.clone();
+        let release2 = release.clone();
         cx.spawn(async move |this, cx| {
+            // 第一阶段：下载 / 读取并校验归档。
+            let prepared = match cx
+                .background_executor()
+                .spawn(async move { service1.prepare_archive(&release) })
+                .await
+            {
+                Ok(p) => p,
+                Err(err) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.pending = None;
+                        this.set_status(format!("安装失败：{err}"), StatusTone::Error);
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+
+            // 第二阶段：校验通过后解压、探测版本并落盘。
+            let _ = this.update(cx, |this, cx| {
+                this.set_status("正在解压并安装 JDK…", StatusTone::Working);
+                cx.notify();
+            });
             let result = cx
                 .background_executor()
-                .spawn(async move { service.install(&release) })
+                .spawn(async move { service2.install_from_archive(&release2, prepared) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.pending = None;
@@ -379,7 +417,7 @@ impl JdkPanel {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child("跟随「设置 → 通用配置 → 部署根目录」，每个版本独立子目录"),
+                            .child("跟随「设置 → 通用配置 → 存储目录」的 apps\\jdks，每个版本独立子目录"),
                     )
                     .child(
                         Button::new("jdk-import-local")
@@ -414,7 +452,7 @@ impl JdkPanel {
                     .child(
                         Button::new("jdk-pick-zip")
                             .outline()
-                            .xsmall()
+                            .small()
                             .label("选择 zip")
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, _, cx| this.pick_zip(cx))),
@@ -422,7 +460,7 @@ impl JdkPanel {
                     .child(
                         Button::new("jdk-install-local")
                             .primary()
-                            .xsmall()
+                            .small()
                             .label("安装本地 zip")
                             .disabled(busy || self.picked_zip.is_none())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -435,6 +473,12 @@ impl JdkPanel {
 
     fn render_catalog(&self, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.pending.is_some();
+        let visible: Vec<u32> = if self.majors_expanded {
+            self.majors.clone()
+        } else {
+            self.majors.iter().copied().filter(|&m| m >= MIN_MAJOR).collect()
+        };
+        let old_count = self.majors.iter().filter(|&&m| m < MIN_MAJOR).count();
         v_flex()
             .flex_shrink_0()
             .h(px(210.))
@@ -447,29 +491,53 @@ impl JdkPanel {
                     .py_1()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .child(div().text_xs().child("在线目录 · Temurin zip"))
+                    .child(div().text_xs().child("在线版本(Temurin)"))
                     .child(
                         h_flex()
                             .gap_1()
-                            .children(self.majors.iter().take(8).map(|&major| {
-                                let active = major == self.selected_major;
-                                Button::new(format!("jdk-major-{major}"))
-                                    .ghost()
-                                    .xsmall()
-                                    .label(format!("{major}"))
-                                    .when(active, |b| b.primary())
-                                    .disabled(busy || self.catalog_loading)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.select_major(major, cx)
-                                    }))
-                                    .into_any_element()
-                            })),
+                            .children({
+                                let mut chips: Vec<AnyElement> = visible
+                                    .iter()
+                                    .map(|&major| {
+                                        let active = major == self.selected_major;
+                                        Button::new(format!("jdk-major-{major}"))
+                                            .ghost()
+                                            .xsmall()
+                                            .label(format!("{major}"))
+                                            .when(active, |b| b.primary())
+                                            .disabled(busy || self.catalog_loading)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.select_major(major, cx)
+                                            }))
+                                            .into_any_element()
+                                    })
+                                    .collect();
+                                if old_count > 0 {
+                                    let label = if self.majors_expanded {
+                                        "收起".to_string()
+                                    } else {
+                                        format!("更多… ({old_count})")
+                                    };
+                                    chips.push(
+                                        Button::new("jdk-majors-toggle")
+                                            .ghost()
+                                            .xsmall()
+                                            .label(label)
+                                            .disabled(self.catalog_loading)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.toggle_majors_expanded(cx)
+                                            }))
+                                            .into_any_element(),
+                                    );
+                                }
+                                chips
+                            }),
                     )
                     .child(div().flex_1())
                     .child(
                         Button::new("jdk-refresh-catalog")
-                            .ghost()
-                            .xsmall()
+                            .outline()
+                            .small()
                             .label("刷新目录")
                             .disabled(busy || self.catalog_loading)
                             .on_click(cx.listener(|this, _, _, cx| this.load_releases(cx))),
@@ -506,7 +574,7 @@ impl JdkPanel {
                     .px_3()
                     .py_1p5()
                     .child(Spinner::new().xsmall())
-                    .child(div().text_xs().child("正在读取在线目录…"))
+                    .child(div().text_xs().child("正在读取在线版本…"))
                     .into_any_element(),
             ];
         }
@@ -605,7 +673,7 @@ impl JdkPanel {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(div().w(px(210.)).child("版本"))
-                    .child(div().w(px(60.)).child("来源"))
+                    .child(div().w(px(90.)).child("来源"))
                     .child(div().flex_1().child("JAVA_HOME"))
                     .child(div().w(px(160.)).child("操作")),
             )
@@ -627,7 +695,7 @@ impl JdkPanel {
                 .py_2()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("尚未安装 JDK：从上方在线目录安装、选择本地 zip，或导入本机已有 JDK")
+                .child("尚未安装 JDK：从上方在线版本安装、选择本地 zip，或导入本机已有 JDK")
                 .into_any_element()];
         }
         self.installs
@@ -655,16 +723,16 @@ impl JdkPanel {
                     }))
                     .child(div().w(px(210.)).text_xs().child(install.display_name()))
                     .child(
-                        div().w(px(60.)).child(
+                        div().w(px(90.)).child(
                             if install.managed {
                                 Tag::custom(
                                     cx.theme().accent.opacity(0.15),
                                     cx.theme().accent,
                                     cx.theme().accent,
                                 )
-                                .child(div().child("EnvToys"))
+                                .child(div().child(install.vendor.clone()))
                             } else {
-                                Tag::secondary().child(div().child("本机"))
+                                Tag::secondary().child(div().child(install.vendor.clone()))
                             },
                         ),
                     )

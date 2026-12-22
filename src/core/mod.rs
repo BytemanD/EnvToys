@@ -2,6 +2,7 @@ pub mod archive;
 pub mod command;
 pub mod db;
 pub mod elevation;
+pub mod gh_proxy;
 pub mod log;
 pub mod module_prefs;
 pub mod paths;

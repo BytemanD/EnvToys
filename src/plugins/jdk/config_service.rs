@@ -23,7 +23,7 @@ impl Default for JdkConfig {
     }
 }
 
-/// 默认安装根目录：应用通用部署根目录下的 `jdks`。
+/// 默认安装根目录：应用部署目录（`<存储目录>/apps`）下的 `jdks`。
 pub fn default_root() -> PathBuf {
     ServiceConfig::load().deploy_root_path().join("jdks")
 }
@@ -47,7 +47,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn install_root_follows_service_deploy_root() {
+    fn install_root_follows_storage_dir_apps_layer() {
         let dir = std::env::temp_dir().join(format!("envtoys-jdk-cfg-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create dir");
         let db_path = dir.join("envtoys.db");
@@ -59,8 +59,11 @@ mod tests {
         );
 
         let custom = dir.join("custom-storage");
-        db.pref_set("deploy.root", &custom.to_string_lossy()).expect("set deploy root");
-        assert_eq!(JdkConfig::load_from(&db).install_root, custom.join("jdks"));
+        db.pref_set("storage.dir", &custom.to_string_lossy()).expect("set storage dir");
+        assert_eq!(
+            JdkConfig::load_from(&db).install_root,
+            custom.join("apps").join("jdks")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
