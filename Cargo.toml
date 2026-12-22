@@ -24,6 +24,11 @@ rfd = "0.15"
 uuid = { version = "1", features = ["v4"] }
 rusqlite = { version = "0.39", features = ["bundled"] }
 toml_edit = "0.22"
+zip = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "fmt", "std"] }
+tracing-appender = "0.2"
+token-privilege = "0.1.2"
 
 [profile.dev]
 opt-level = 1

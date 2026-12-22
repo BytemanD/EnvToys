@@ -11,6 +11,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Bounds, Hsla, TitlebarOptions, WindowBounds, WindowOptions, px, rgb, size};
 
 use crate::app::workbench::Workbench;
+use crate::core::log;
 use crate::core::paths::AppPaths;
 use crate::core::preferences::{
     PreferencesStore, PrefThemeMode, accent_palette, apply_accent,
@@ -131,6 +132,8 @@ pub fn run() {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
+            // 日志先于 GPUI 初始化；文件落盘到应用数据目录，重复初始化静默忽略。
+            log::init();
             gpui_kit::init(cx);
 
             let prefs = PreferencesStore::new(AppPaths::discover().db_file());

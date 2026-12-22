@@ -1,3 +1,4 @@
+pub mod nacos;
 pub mod pip;
 
 use crate::core::plugin::PluginMeta;
@@ -17,12 +18,12 @@ pub fn registry() -> Vec<PluginMeta> {
             built: true,
         },
         PluginMeta {
-            id: "env",
-            name: "环境变量",
-            description: "项目与系统环境变量管理（占位）",
-            icon: IconName::Braces,
+            id: "nacos",
+            name: "Nacos",
+            description: "Nacos 服务部署与状态管理（多版本共存）",
+            icon: IconName::Server,
             order: 20,
-            built: false,
+            built: true,
         },
         PluginMeta {
             id: "db",

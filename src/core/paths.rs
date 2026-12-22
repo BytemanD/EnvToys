@@ -4,7 +4,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const APP_DIR_NAME: &str = "dev-infra";
+const APP_DIR_NAME: &str = "envtoys";
 const UI_MODULES_FILE: &str = "ui-modules.json";
 const PIP_ENVS_FILE: &str = "pip-envs.json";
 const DB_FILE: &str = "envtoys.db";
@@ -17,8 +17,8 @@ pub struct AppPaths {
 impl AppPaths {
     /// Resolve the platform config directory for the application and ensure it exists.
     ///
-    /// - Windows: `%APPDATA%\dev-infra`, falling back to `%USERPROFILE%\AppData\Roaming\dev-infra`.
-    /// - Other platforms: `$XDG_CONFIG_HOME/dev-infra`, falling back to `$HOME/.config/dev-infra`.
+    /// - Windows: `%APPDATA%\envtoys`, falling back to `%USERPROFILE%\AppData\Roaming\envtoys`.
+    /// - Other platforms: `$XDG_CONFIG_HOME/envtoys`, falling back to `$HOME/.config/envtoys`.
     pub fn discover() -> Self {
         let dir = default_config_base().join(APP_DIR_NAME);
         let _ = fs::create_dir_all(&dir);
@@ -53,6 +53,11 @@ impl AppPaths {
     /// 旧版 JSON 备份路径（仅用于一次性兼容迁移）。
     pub fn pip_envs_file(&self) -> PathBuf {
         self.config_file(PIP_ENVS_FILE)
+    }
+
+    /// 日志目录（应用数据目录下的 `logs/`）。
+    pub fn logs_dir(&self) -> PathBuf {
+        self.config_dir.join("logs")
     }
 }
 
@@ -97,7 +102,7 @@ mod tests {
             .unwrap_or(0);
         let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = env::temp_dir().join(format!(
-            "dev-infra-paths-{tag}-{}-{nanos}-{seq}",
+            "envtoys-paths-{tag}-{}-{nanos}-{seq}",
             std::process::id()
         ));
         fs::create_dir_all(&dir).expect("create temp dir");
@@ -116,11 +121,13 @@ mod tests {
         assert_eq!(paths.pip_envs_file().file_name().unwrap(), "pip-envs.json");
         assert_eq!(paths.module_prefs_file().parent().unwrap(), paths.config_dir());
         assert_eq!(paths.pip_envs_file().parent().unwrap(), paths.config_dir());
+        assert_eq!(paths.logs_dir().parent().unwrap(), paths.config_dir());
+        assert_eq!(paths.logs_dir().file_name().unwrap(), "logs");
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn discover_creates_dev_infra_directory() {
+    fn discover_creates_envtoys_directory() {
         let paths = AppPaths::discover();
         assert_eq!(paths.config_dir().file_name().unwrap(), APP_DIR_NAME);
         assert!(paths.config_dir().is_dir());

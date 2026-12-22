@@ -1,5 +1,6 @@
 /* EnvToys 品牌图标 Win32 资源。
  * 资源 ID 1 对应 GPUI Windows 平台读取的窗口标题栏/任务栏图标；
  * 图标复用 logo/icons 下已批准的设计产物，不另造品牌。
+ * 权限清单使用链接器默认的 asInvoker，不在此声明 requireAdministrator。
  */
 1 ICON "..\\logo\\icons\\envtoys-app.ico"

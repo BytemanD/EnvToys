@@ -405,7 +405,7 @@ mod tests {
             .unwrap_or(0);
         let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = env::temp_dir().join(format!(
-            "dev-infra-env-{tag}-{}-{nanos}-{seq}",
+            "envtoys-env-{tag}-{}-{nanos}-{seq}",
             std::process::id()
         ));
         fs::create_dir_all(&dir).expect("create temp dir");

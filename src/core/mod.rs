@@ -1,6 +1,9 @@
 pub mod command;
 pub mod db;
+pub mod elevation;
+pub mod log;
 pub mod module_prefs;
 pub mod paths;
 pub mod plugin;
 pub mod preferences;
+pub mod service_config;

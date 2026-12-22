@@ -2,6 +2,10 @@
 //!
 //! Windows 平台下 GPUI 从 exe 模块读取资源 ID 1 作为窗口标题栏与任务栏图标；
 //! 图标复用 `logo/icons` 下已批准的设计产物，不另造品牌。非 Windows 平台跳过。
+//!
+//! 权限清单保持链接器默认的 asInvoker：需要管理员的服务操作由使用者右键
+//! 「以管理员身份运行」启动应用，代码侧在入口做提权检测与提示，不在清单里
+//! 强制 requireAdministrator。
 
 use std::path::PathBuf;
 use std::process::Command;

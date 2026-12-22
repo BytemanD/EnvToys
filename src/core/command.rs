@@ -73,6 +73,7 @@ pub fn run_command(program: impl AsRef<OsStr>, args: &[&str]) -> CommandOutput {
 /// Run a command, capturing stdout/stderr concurrently and killing it after `timeout`.
 ///
 /// No shell is involved; arguments are passed directly to the child process.
+/// 命令的可执行文件 / 参数 / 环境变量名 / 退出码 / 输出经 [`tracing`] 审计落盘。
 pub fn run_command_with_timeout(
     program: impl AsRef<OsStr>,
     args: &[&str],
@@ -83,6 +84,16 @@ pub fn run_command_with_timeout(
     let mut command_vec = Vec::with_capacity(args.len() + 1);
     command_vec.push(program.to_string_lossy().into_owned());
     command_vec.extend(args.iter().map(|arg| (*arg).to_string()));
+
+    let masked_args: Vec<String> = args.iter().map(|arg| mask_arg(arg)).collect();
+    let env_keys: Vec<&str> = envs.iter().map(|(key, _)| *key).collect();
+    tracing::debug!(
+        program = command_vec.first().map(String::as_str),
+        args = ?masked_args,
+        env_keys = ?env_keys,
+        cwd = "inherit",
+        "spawn external command"
+    );
 
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -99,6 +110,11 @@ pub fn run_command_with_timeout(
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(err) => {
+            tracing::error!(
+                program = command_vec.first().map(String::as_str),
+                error = %err,
+                "failed to spawn external command"
+            );
             return CommandOutput {
                 command: command_vec,
                 exit_code: None,
@@ -154,32 +170,156 @@ pub fn run_command_with_timeout(
     });
 
     if let Some(err) = wait_error {
-        return CommandOutput {
+        let output = CommandOutput {
             command: command_vec,
             exit_code: None,
             stdout,
             stderr: err,
             timed_out: false,
         };
+        log_command_result(&output);
+        return output;
     }
 
     if timed_out {
-        return CommandOutput {
+        let output = CommandOutput {
             command: command_vec,
             exit_code,
             stdout,
             stderr: format!("Command timed out after {}ms", timeout.as_millis()),
             timed_out: true,
         };
+        log_command_result(&output);
+        return output;
     }
 
-    CommandOutput {
+    let output = CommandOutput {
         command: command_vec,
         exit_code,
         stdout,
         stderr,
         timed_out: false,
+    };
+    log_command_result(&output);
+    output
+}
+
+/// Fire-and-forget：拉起子进程后立即返回，不收集退出码 / stdout / stderr，也不等待退出。
+///
+/// 用于 start / stop 这类命令：CLI 可能在服务到位后仍挂起，阻塞等待会推迟状态轮询；
+/// 这里把 stdin/stdout/stderr 置空，子进程脱离父进程管道，退出后由系统回收。
+/// 审计只记录 spawn 事件；spawn 是否成功由返回值告知。
+pub fn spawn_detached(
+    program: impl AsRef<OsStr>,
+    args: &[&str],
+    envs: &[(&str, &str)],
+) -> bool {
+    let program = program.as_ref();
+    let mut command_vec = Vec::with_capacity(args.len() + 1);
+    command_vec.push(program.to_string_lossy().into_owned());
+    command_vec.extend(args.iter().map(|arg| (*arg).to_string()));
+    let masked_args: Vec<String> = args.iter().map(|arg| mask_arg(arg)).collect();
+    let env_keys: Vec<&str> = envs.iter().map(|(key, _)| *key).collect();
+
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .envs(envs.iter().map(|(key, value)| (*key, *value)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
     }
+
+    match cmd.spawn() {
+        Ok(child) => {
+            // 不持有等待句柄：丢弃 Child 即关闭进程句柄，子进程继续运行至自行退出。
+            let _ = child.id();
+            tracing::info!(
+                program = command_vec.first().map(String::as_str),
+                args = ?masked_args,
+                env_keys = ?env_keys,
+                "detached external command spawned"
+            );
+            true
+        }
+        Err(err) => {
+            tracing::error!(
+                program = command_vec.first().map(String::as_str),
+                error = %err,
+                "failed to spawn detached external command"
+            );
+            false
+        }
+    }
+}
+
+/// 命令结果审计：成功打 info（附输出长度），失败打 error（带 stdout/stderr 摘要）。
+fn log_command_result(output: &CommandOutput) {
+    let program = output
+        .command
+        .first()
+        .cloned()
+        .unwrap_or_default();
+
+    if output.success() {
+        tracing::info!(
+            program,
+            exit = output.exit_code,
+            stdout_len = output.stdout.len(),
+            stderr_len = output.stderr.len(),
+            timed_out = output.timed_out,
+            "external command finished"
+        );
+        tracing::debug!(
+            stdout = %truncate(&output.stdout, 4096),
+            stderr = %truncate(&output.stderr, 4096),
+            "external command output"
+        );
+    } else {
+        tracing::error!(
+            program,
+            exit = output.exit_code,
+            timed_out = output.timed_out,
+            stdout = %truncate(&output.stdout, 1024),
+            stderr = %truncate(&output.stderr, 1024),
+            "external command failed"
+        );
+    }
+}
+
+/// 参数脱敏：`--secret/token/password/passphrase/key=值` 形态只保留键名，值记 `<redacted>`。
+/// 其余参数原样保留；环境变量值一律不进日志（只记键名）。
+fn mask_arg(arg: &str) -> String {
+    let Some((key, value)) = arg.split_once('=') else {
+        return arg.to_string();
+    };
+    let lower = key.to_ascii_lowercase();
+    let sensitive = [
+        "secret", "token", "password", "passphrase", "secretkey", "secret-key",
+    ]
+    .iter()
+    .any(|token| lower.contains(token));
+    if sensitive {
+        format!("{key}=<redacted>")
+    } else {
+        format!("{key}={value}")
+    }
+}
+
+/// 摘要截断：超过 `max` 字节的文本截断并标注省略号；不做 Unicode 边界强保证。
+fn truncate(text: &str, max: usize) -> String {
+    let bytes = text.as_bytes();
+    if bytes.len() <= max {
+        return text.to_string();
+    }
+    let mut end = max;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
 }
 
 /// Terminate the child and its whole process tree, then reap it.
@@ -326,9 +466,32 @@ mod tests {
     }
 
     #[test]
+    fn mask_arg_redacts_sensitive_values() {
+        assert_eq!(mask_arg("--token=abc123"), "--token=<redacted>");
+        assert_eq!(
+            mask_arg("--secret-key=VGhpc0lzTXlDdXN0b21TZWNyZXQ="),
+            "--secret-key=<redacted>"
+        );
+        assert_eq!(mask_arg("--password=hunter2"), "--password=<redacted>");
+        // 非敏感参数与普通参数原样保留。
+        assert_eq!(mask_arg("--package=uv"), "--package=uv");
+        assert_eq!(mask_arg("--index-url=https://mirrors.tuna.tsinghua.edu.cn/uv"), "--index-url=https://mirrors.tuna.tsinghua.edu.cn/uv");
+        assert_eq!(mask_arg("install"), "install");
+    }
+
+    #[test]
+    fn truncate_keeps_short_text_and_marks_long_text() {
+        assert_eq!(truncate("hello", 10), "hello");
+        let long = "x".repeat(100);
+        let out = truncate(&long, 10);
+        assert!(out.ends_with("…"));
+        assert!(out.len() < long.len());
+    }
+
+    #[test]
     fn spawn_error_has_no_exit_code_and_error_in_stderr() {
         let output = run_command(
-            "dev-infra-definitely-missing-binary-xyz",
+            "envtoys-definitely-missing-binary-xyz",
             &["--version"],
         );
         assert_eq!(output.exit_code, None);
@@ -336,7 +499,7 @@ mod tests {
         assert!(!output.timed_out);
         assert!(output.stdout.is_empty());
         assert!(!output.stderr.is_empty());
-        assert!(output.summary().starts_with("Command: dev-infra-definitely-missing-binary-xyz --version\nExit: none"));
+        assert!(output.summary().starts_with("Command: envtoys-definitely-missing-binary-xyz --version\nExit: none"));
     }
 
     #[test]

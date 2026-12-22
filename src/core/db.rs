@@ -94,6 +94,18 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS nacos_instances (
+            service_id TEXT PRIMARY KEY,
+            version TEXT NOT NULL,
+            service_name TEXT NOT NULL,
+            install_dir TEXT NOT NULL,
+            xml_path TEXT NOT NULL,
+            source_zip TEXT NOT NULL DEFAULT '',
+            status_snapshot TEXT NOT NULL DEFAULT '',
+            status_detail TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL
+        );
         "#,
     )
 }
@@ -168,7 +180,7 @@ mod tests {
             .unwrap_or(0);
         let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = env::temp_dir().join(format!(
-            "dev-infra-db-{tag}-{}-{nanos}-{seq}",
+            "envtoys-db-{tag}-{}-{nanos}-{seq}",
             std::process::id()
         ));
         fs::create_dir_all(&dir).expect("create temp dir");

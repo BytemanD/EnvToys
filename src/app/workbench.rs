@@ -18,9 +18,11 @@ use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Window, div, px};
 use gpui_kit::{hsla, prelude::*};
 // use rusqlite::types::Type::Text;
 
-use crate::app::preferences::PreferencesPanel;
+use crate::app::preferences::{service_path_row, ServiceField, PreferencesPanel};
+use crate::core::elevation::is_elevated;
 use crate::core::plugin::PluginMeta;
 use crate::core::preferences::{ACCENT_PALETTES, PrefThemeMode};
+use crate::plugins::nacos::view::NacosPanel;
 use crate::plugins::pip::view::PipPanel;
 use crate::plugins::registry;
 
@@ -29,6 +31,7 @@ pub struct Workbench {
     selected: String,
     show_settings: bool,
     pip: Entity<PipPanel>,
+    nacos: Entity<NacosPanel>,
     prefs: Entity<PreferencesPanel>,
     search_input: Entity<InputState>,
 }
@@ -36,12 +39,14 @@ pub struct Workbench {
 impl Workbench {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let pip = cx.new(|cx| PipPanel::new(window, cx));
+        let nacos = cx.new(|cx| NacosPanel::new(window, cx));
         let prefs = cx.new(|cx| PreferencesPanel::new(window, cx));
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模块（占位）"));
         Self {
             selected: "pip".into(),
             show_settings: false,
             pip,
+            nacos,
             prefs,
             search_input,
         }
@@ -106,10 +111,27 @@ impl Workbench {
             menu = menu.child(item);
         }
 
+        let elevated = is_elevated();
+        let permission_tag = move |_window: &mut Window, _cx: &mut App| {
+            let (icon, label) = if elevated {
+                (gpui_kit::assets::IconName::ShieldCheck, "管理员")
+            } else {
+                (gpui_kit::assets::IconName::ShieldOff, "普通用户")
+            };
+            Tag::secondary().small().child(
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(Icon::new(icon).size(px(12.)))
+                    .child(div().child(label)),
+            )
+        };
+
         let settings_item = SidebarMenuItem::new("设置")
             .id("nav-settings")
             .icon(Icon::new(gpui_kit::assets::IconName::Settings).size(px(15.)))
             .active(self.show_settings)
+            .suffix(permission_tag)
             .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
         let footer = SidebarFooter::new().selected(self.show_settings).child(
             settings_item
@@ -140,6 +162,7 @@ impl Workbench {
             } else {
                 match meta.id {
                     "pip" => self.pip.clone().into_any_element(),
+                    "nacos" => self.nacos.clone().into_any_element(),
                     _ => self.render_placeholder(&meta, cx),
                 }
             }
@@ -186,6 +209,9 @@ impl Workbench {
     /// 统一「配置」入口：外观偏好 + 模块管理同处一个 Settings，分两页。
     fn render_settings(&self, _cx: &mut Context<Self>) -> AnyElement {
         let prefs = self.prefs.downgrade();
+        let prefs_root = prefs.clone();
+        let prefs_winsw = prefs.clone();
+        let prefs_java = prefs.clone();
 
         let mode_options: Vec<(SharedString, SharedString)> = PrefThemeMode::options()
             .into_iter()
@@ -299,6 +325,77 @@ impl Workbench {
                 SettingPage::new("模块管理")
                     .description("内置模块的接通状态；显隐与排序为后续功能，当前版本占位。")
                     .group(SettingGroup::new().title("内置模块").items(module_rows)),
+            )
+            .page(
+                SettingPage::new("通用配置")
+                    .description("部署目录、服务封装工具与 JDK 等通用运行环境配置；保存到本地数据库。")
+                    .group(
+                        SettingGroup::new()
+                            .title("部署与运行环境")
+                            .item(
+                                SettingItem::new(
+                                    "部署根目录",
+                                    SettingField::render(move |_opts, _window, cx| {
+                                        let w = prefs_root.clone();
+                                        let value = w
+                                            .upgrade()
+                                            .map(|e| e.read(cx).deploy_root().to_string())
+                                            .unwrap_or_default();
+                                        service_path_row(
+                                            value,
+                                            "选择目录",
+                                            ServiceField::DeployRoot,
+                                            "svc-pick-root",
+                                            w,
+                                            cx,
+                                        )
+                                    }),
+                                )
+                                .description("各服务版本解压到该目录下的独立子目录"),
+                            )
+                            .item(
+                                SettingItem::new(
+                                    "WinSW.exe",
+                                    SettingField::render(move |_opts, _window, cx| {
+                                        let w = prefs_winsw.clone();
+                                        let value = w
+                                            .upgrade()
+                                            .map(|e| e.read(cx).winsw_exe().to_string())
+                                            .unwrap_or_default();
+                                        service_path_row(
+                                            value,
+                                            "选择文件",
+                                            ServiceField::WinswExe,
+                                            "svc-pick-winsw",
+                                            w,
+                                            cx,
+                                        )
+                                    }),
+                                )
+                                .description("Windows 服务封装工具 WinSW.exe 可执行文件路径"),
+                            )
+                            .item(
+                                SettingItem::new(
+                                    "JAVA_HOME",
+                                    SettingField::render(move |_opts, _window, cx| {
+                                        let w = prefs_java.clone();
+                                        let value = w
+                                            .upgrade()
+                                            .map(|e| e.read(cx).java_home().to_string())
+                                            .unwrap_or_default();
+                                        service_path_row(
+                                            value,
+                                            "选择目录",
+                                            ServiceField::JavaHome,
+                                            "svc-pick-java",
+                                            w,
+                                            cx,
+                                        )
+                                    }),
+                                )
+                                .description("运行服务所需 JDK 目录，写入服务配置 xml"),
+                            ),
+                    ),
             );
 
         div().size_full().child(settings).into_any_element()

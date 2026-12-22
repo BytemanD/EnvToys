@@ -1,23 +1,36 @@
-//! 应用偏好面板：主题模式与强调配色，持久化到 SQLite 并即时应用。
+//! 应用偏好面板：主题模式、强调配色与通用服务运行环境配置，持久化到 SQLite 并即时应用。
 
 use gpui_kit::component::theme::{Theme, ThemeMode};
-use gpui_kit::component::setting::{
-    SettingField, SettingGroup, SettingItem, SettingPage, Settings,
+use gpui_kit::component::{
+    ActiveTheme as _,
+    button::Button,
+    h_flex,
+    setting::{SettingField, SettingGroup, SettingItem, SettingPage, Settings},
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, SharedString, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, SharedString, WeakEntity, Window, div, px};
 
 use crate::app::apply_neutral_palette;
 use crate::core::paths::AppPaths;
 use crate::core::preferences::{
     ACCENT_PALETTES, PreferencesStore, PrefThemeMode, accent_palette, apply_accent,
 };
+use crate::core::service_config::ServiceConfig;
+
+/// 通用服务配置项字段标识，用于文件 / 目录选择回调回填。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ServiceField {
+    DeployRoot,
+    WinswExe,
+    JavaHome,
+}
 
 /// 偏好设置面板。
 pub struct PreferencesPanel {
     store: PreferencesStore,
     mode: PrefThemeMode,
     accent_id: String,
+    service: ServiceConfig,
 }
 
 impl PreferencesPanel {
@@ -25,10 +38,12 @@ impl PreferencesPanel {
         let store = PreferencesStore::new(AppPaths::discover().db_file());
         let mode = store.theme_mode();
         let accent_id = store.accent_id();
+        let service = ServiceConfig::load();
         Self {
             store,
             mode,
             accent_id,
+            service,
         }
     }
 
@@ -65,6 +80,59 @@ impl PreferencesPanel {
         let palette = accent_palette(id);
         Theme::update(cx, |theme| apply_accent(theme, palette));
         cx.notify();
+    }
+
+    /// 部署根目录（供偏好页渲染读取）。
+    pub fn deploy_root(&self) -> &str {
+        &self.service.deploy_root
+    }
+
+    /// WinSW.exe 路径（供偏好页渲染读取）。
+    pub fn winsw_exe(&self) -> &str {
+        &self.service.winsw_exe
+    }
+
+    /// JDK 目录（供偏好页渲染读取）。
+    pub fn java_home(&self) -> &str {
+        &self.service.java_home
+    }
+
+    /// 文件 / 目录选择在后台执行，回填后写回同一 SQLite 键值表。
+    pub(crate) fn pick_service(&mut self, field: ServiceField, cx: &mut Context<Self>) {
+        let current = match field {
+            ServiceField::DeployRoot => self.service.deploy_root.clone(),
+            ServiceField::WinswExe => self.service.winsw_exe.clone(),
+            ServiceField::JavaHome => self.service.java_home.clone(),
+        };
+        cx.spawn(async move |this, cx| {
+            let dialog = rfd::FileDialog::new();
+            let dialog = if !current.trim().is_empty() {
+                dialog.set_directory(current)
+            } else {
+                dialog
+            };
+            let picked = match field {
+                ServiceField::DeployRoot | ServiceField::JavaHome => dialog.pick_folder(),
+                ServiceField::WinswExe => {
+                    dialog.add_filter("WinSW 可执行文件", &["exe"]).pick_file()
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                let Some(path) = picked else {
+                    cx.notify();
+                    return;
+                };
+                let value = path.to_string_lossy().into_owned();
+                match field {
+                    ServiceField::DeployRoot => this.service.deploy_root = value,
+                    ServiceField::WinswExe => this.service.winsw_exe = value,
+                    ServiceField::JavaHome => this.service.java_home = value,
+                }
+                this.service.save();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -111,10 +179,19 @@ impl Render for PreferencesPanel {
             let weak = weak.clone();
             move |value: SharedString, cx: &mut App| {
                 if let Some(this) = weak.upgrade() {
-                    this.update(cx, |this, cx| this.select_accent(value.as_ref(), cx));
+                    this.update(cx, |this, cx| {
+                        this.select_accent(value.as_ref(), cx);
+                    });
                 }
             }
         };
+
+        let weak_root = weak.clone();
+        let root_value = self.service.deploy_root.clone();
+        let weak_winsw = weak.clone();
+        let winsw_value = self.service.winsw_exe.clone();
+        let weak_java = weak.clone();
+        let java_value = self.service.java_home.clone();
 
         let settings = Settings::new("envtoys-preferences")
             .searchable(false)
@@ -144,8 +221,110 @@ impl Render for PreferencesPanel {
                                 .description("覆盖按钮、链接、焦点环等强调色"),
                             ),
                     ),
+            )
+            .page(
+                SettingPage::new("通用配置")
+                    .description("部署目录、服务封装工具与 JDK 等通用运行环境配置；保存到本地数据库。")
+                    .group(
+                        SettingGroup::new()
+                            .title("部署与运行环境")
+                            .item(
+                                SettingItem::new(
+                                    "部署根目录",
+                                    SettingField::render(move |_opts, _window, cx| {
+                                        let value = root_value.clone();
+                                        let weak = weak_root.clone();
+                                        service_path_row(
+                                            value,
+                                            "选择目录",
+                                            ServiceField::DeployRoot,
+                                            "svc-pick-root",
+                                            weak,
+                                            cx,
+                                        )
+                                    }),
+                                )
+                                .description("各服务版本解压到该目录下的独立子目录"),
+                            )
+                            .item(
+                                SettingItem::new(
+                                    "WinSW.exe",
+                                    SettingField::render(move |_opts, _window, cx| {
+                                        let value = winsw_value.clone();
+                                        let weak = weak_winsw.clone();
+                                        service_path_row(
+                                            value,
+                                            "选择文件",
+                                            ServiceField::WinswExe,
+                                            "svc-pick-winsw",
+                                            weak,
+                                            cx,
+                                        )
+                                    }),
+                                )
+                                .description("Windows 服务封装工具 WinSW.exe 可执行文件路径"),
+                            )
+                            .item(
+                                SettingItem::new(
+                                    "JAVA_HOME",
+                                    SettingField::render(move |_opts, _window, cx| {
+                                        let value = java_value.clone();
+                                        let weak = weak_java.clone();
+                                        service_path_row(
+                                            value,
+                                            "选择目录",
+                                            ServiceField::JavaHome,
+                                            "svc-pick-java",
+                                            weak,
+                                            cx,
+                                        )
+                                    }),
+                                )
+                                .description("运行服务所需 JDK 目录，写入服务配置 xml"),
+                            ),
+                    ),
             );
 
         div().size_full().child(settings).into_any_element()
+    }
+}
+
+/// 路径行：只读路径文本 + 标准选择按钮；回调回填到偏好面板实体。
+pub(crate) fn service_path_row(
+    value: String,
+    button_label: &str,
+    field: ServiceField,
+    id: &'static str,
+    weak: WeakEntity<PreferencesPanel>,
+    cx: &mut App,
+) -> AnyElement {
+    h_flex()
+        .gap_2()
+        .items_center()
+        .child(
+            div()
+                .flex_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(placeholder_or(&value)),
+        )
+        .child(
+            Button::new(id)
+                .outline()
+                .label(button_label)
+                .on_click(move |_event, _window, cx| {
+                    if let Some(this) = weak.upgrade() {
+                        this.update(cx, |this, cx| this.pick_service(field, cx));
+                    }
+                }),
+        )
+        .into_any_element()
+}
+
+fn placeholder_or(value: &str) -> String {
+    if value.trim().is_empty() {
+        "—".into()
+    } else {
+        value.to_string()
     }
 }
