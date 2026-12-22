@@ -20,7 +20,7 @@ use crate::core::service_config::ServiceConfig;
 /// 通用服务配置项字段标识，用于文件 / 目录选择回调回填。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ServiceField {
-    DeployRoot,
+    StorageDir,
     WinswExe,
     JavaHome,
 }
@@ -82,9 +82,9 @@ impl PreferencesPanel {
         cx.notify();
     }
 
-    /// 部署根目录（供偏好页渲染读取）。
-    pub fn deploy_root(&self) -> &str {
-        &self.service.deploy_root
+    /// 存储目录（供偏好页渲染读取）。
+    pub fn storage_dir(&self) -> &str {
+        &self.service.storage_dir
     }
 
     /// WinSW.exe 路径（供偏好页渲染读取）。
@@ -100,7 +100,7 @@ impl PreferencesPanel {
     /// 文件 / 目录选择在后台执行，回填后写回同一 SQLite 键值表。
     pub(crate) fn pick_service(&mut self, field: ServiceField, cx: &mut Context<Self>) {
         let current = match field {
-            ServiceField::DeployRoot => self.service.deploy_root.clone(),
+            ServiceField::StorageDir => self.service.storage_dir.clone(),
             ServiceField::WinswExe => self.service.winsw_exe.clone(),
             ServiceField::JavaHome => self.service.java_home.clone(),
         };
@@ -112,7 +112,7 @@ impl PreferencesPanel {
                 dialog
             };
             let picked = match field {
-                ServiceField::DeployRoot | ServiceField::JavaHome => dialog.pick_folder(),
+                ServiceField::StorageDir | ServiceField::JavaHome => dialog.pick_folder(),
                 ServiceField::WinswExe => {
                     dialog.add_filter("WinSW 可执行文件", &["exe"]).pick_file()
                 }
@@ -124,7 +124,7 @@ impl PreferencesPanel {
                 };
                 let value = path.to_string_lossy().into_owned();
                 match field {
-                    ServiceField::DeployRoot => this.service.deploy_root = value,
+                    ServiceField::StorageDir => this.service.storage_dir = value,
                     ServiceField::WinswExe => this.service.winsw_exe = value,
                     ServiceField::JavaHome => this.service.java_home = value,
                 }
@@ -187,7 +187,7 @@ impl Render for PreferencesPanel {
         };
 
         let weak_root = weak.clone();
-        let root_value = self.service.deploy_root.clone();
+        let storage_value = self.service.storage_dir.clone();
         let weak_winsw = weak.clone();
         let winsw_value = self.service.winsw_exe.clone();
         let weak_java = weak.clone();
@@ -230,21 +230,21 @@ impl Render for PreferencesPanel {
                             .title("部署与运行环境")
                             .item(
                                 SettingItem::new(
-                                    "部署根目录",
+                                    "存储目录",
                                     SettingField::render(move |_opts, _window, cx| {
-                                        let value = root_value.clone();
+                                        let value = storage_value.clone();
                                         let weak = weak_root.clone();
                                         service_path_row(
                                             value,
                                             "选择目录",
-                                            ServiceField::DeployRoot,
+                                            ServiceField::StorageDir,
                                             "svc-pick-root",
                                             weak,
                                             cx,
                                         )
                                     }),
                                 )
-                                .description("各服务版本解压到该目录下的独立子目录"),
+                                .description("应用存储根目录；Nacos、JDK 等服务与模块安装在其 apps 子目录下"),
                             )
                             .item(
                                 SettingItem::new(

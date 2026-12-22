@@ -7,10 +7,12 @@ name = "EnvToys"
 version = "0.1.2"
 dependencies = [
  "gpui-kit",
+ "hex",
  "rfd",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "token-privilege",
  "toml_edit 0.22.27",
  "tracing",

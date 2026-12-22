@@ -80,6 +80,30 @@ pub fn run_command_with_timeout(
     envs: &[(&str, &str)],
     timeout: Duration,
 ) -> CommandOutput {
+    run_command_inner(program, args, envs, timeout, true)
+}
+
+/// 与 [`run_command_with_timeout`] 相同，但非零退出码不按失败记 ERROR。
+///
+/// 适用于以 stdout 文本判定结果、非零退出码属正常语义的命令
+/// （如 WinSW `status`：Active 状态返回 1，Inactive (stopped) 返回 0）。
+/// spawn 失败与超时仍记 ERROR。
+pub fn run_command_text_status(
+    program: impl AsRef<OsStr>,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    timeout: Duration,
+) -> CommandOutput {
+    run_command_inner(program, args, envs, timeout, false)
+}
+
+fn run_command_inner(
+    program: impl AsRef<OsStr>,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    timeout: Duration,
+    nonzero_is_error: bool,
+) -> CommandOutput {
     let program = program.as_ref();
     let mut command_vec = Vec::with_capacity(args.len() + 1);
     command_vec.push(program.to_string_lossy().into_owned());
@@ -177,7 +201,7 @@ pub fn run_command_with_timeout(
             stderr: err,
             timed_out: false,
         };
-        log_command_result(&output);
+        log_command_result(&output, true);
         return output;
     }
 
@@ -189,7 +213,7 @@ pub fn run_command_with_timeout(
             stderr: format!("Command timed out after {}ms", timeout.as_millis()),
             timed_out: true,
         };
-        log_command_result(&output);
+        log_command_result(&output, true);
         return output;
     }
 
@@ -200,7 +224,7 @@ pub fn run_command_with_timeout(
         stderr,
         timed_out: false,
     };
-    log_command_result(&output);
+    log_command_result(&output, nonzero_is_error);
     output
 }
 
@@ -257,14 +281,19 @@ pub fn spawn_detached(
 }
 
 /// 命令结果审计：成功打 info（附输出长度），失败打 error（带 stdout/stderr 摘要）。
-fn log_command_result(output: &CommandOutput) {
+/// `nonzero_is_error = false` 时，非零退出码但正常结束的命令按 info 记录。
+fn log_command_result(output: &CommandOutput, nonzero_is_error: bool) {
     let program = output
         .command
         .first()
         .cloned()
         .unwrap_or_default();
 
-    if output.success() {
+    let expected_nonzero = !nonzero_is_error
+        && output.exit_code.is_some_and(|code| code != 0)
+        && !output.timed_out;
+
+    if output.success() || expected_nonzero {
         tracing::info!(
             program,
             exit = output.exit_code,
@@ -500,6 +529,20 @@ mod tests {
         assert!(output.stdout.is_empty());
         assert!(!output.stderr.is_empty());
         assert!(output.summary().starts_with("Command: envtoys-definitely-missing-binary-xyz --version\nExit: none"));
+    }
+
+    #[test]
+    fn text_status_keeps_output_on_nonzero_exit() {
+        #[cfg(windows)]
+        let (program, args) = ("cmd", &["/C", "echo Active (running) & exit /b 1"][..]);
+        #[cfg(not(windows))]
+        let (program, args) = ("sh", &["-c", "echo 'Active (running)'; exit 1"][..]);
+
+        let output = run_command_text_status(program, args, &[], Duration::from_secs(30));
+        assert_eq!(output.exit_code, Some(1));
+        assert!(!output.success());
+        assert!(!output.timed_out);
+        assert_eq!(output.stdout.trim(), "Active (running)");
     }
 
     #[test]

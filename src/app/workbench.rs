@@ -4,7 +4,8 @@
 //! 只渲染占位卡片，业务按钮后置，不冒充可用。视觉参照本机 Arke 截图的深色紧凑
 //! GPUI 质感：中性深色分层、紧凑间距、细边框与选中行层次。
 
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 // use gpui_kit::component::separator::Separator;
 use gpui_kit::component::setting::{
     SettingField, SettingGroup, SettingItem, SettingPage, Settings,
@@ -13,15 +14,20 @@ use gpui_kit::component::sidebar::{
     Sidebar, SidebarCollapsible, SidebarFooter, SidebarGroup, SidebarItem, SidebarMenu,
     SidebarMenuItem,
 };
-use gpui_kit::component::{ActiveTheme as _, Icon, Selectable, Sizable, h_flex, tag::Tag, v_flex};
-use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Window, div, px};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable, Icon, Selectable, Sizable, h_flex, tag::Tag, v_flex,
+};
+use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Window, div, px};
 use gpui_kit::{hsla, prelude::*};
 // use rusqlite::types::Type::Text;
 
 use crate::app::preferences::{service_path_row, ServiceField, PreferencesPanel};
 use crate::core::elevation::is_elevated;
+use crate::core::module_prefs::{ModulePref, ModulePrefStore, ModulePrefsState};
+use crate::core::paths::AppPaths;
 use crate::core::plugin::PluginMeta;
 use crate::core::preferences::{ACCENT_PALETTES, PrefThemeMode};
+use crate::plugins::jdk::view::JdkPanel;
 use crate::plugins::nacos::view::NacosPanel;
 use crate::plugins::pip::view::PipPanel;
 use crate::plugins::registry;
@@ -32,23 +38,46 @@ pub struct Workbench {
     show_settings: bool,
     pip: Entity<PipPanel>,
     nacos: Entity<NacosPanel>,
+    jdk: Entity<JdkPanel>,
     prefs: Entity<PreferencesPanel>,
     search_input: Entity<InputState>,
+    _search_events: Subscription,
+    module_store: ModulePrefStore,
+    module_prefs: ModulePrefsState,
+    search_query: String,
 }
 
 impl Workbench {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let pip = cx.new(|cx| PipPanel::new(window, cx));
         let nacos = cx.new(|cx| NacosPanel::new(window, cx));
+        let jdk = cx.new(|cx| JdkPanel::new(window, cx));
         let prefs = cx.new(|cx| PreferencesPanel::new(window, cx));
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模块（占位）"));
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模块…"));
+        let search_events = cx.subscribe_in(
+            &search_input,
+            window,
+            |this, input, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.search_query = input.read(cx).value().trim().to_ascii_lowercase();
+                    cx.notify();
+                }
+            },
+        );
+        let module_store = ModulePrefStore::new(AppPaths::discover().db_file());
+        let module_prefs = sync_module_prefs(&module_store);
         Self {
             selected: "pip".into(),
             show_settings: false,
             pip,
             nacos,
+            jdk,
             prefs,
             search_input,
+            _search_events: search_events,
+            module_store,
+            module_prefs,
+            search_query: String::new(),
         }
     }
 
@@ -69,6 +98,148 @@ impl Workbench {
             .find(|meta| meta.id == self.selected)
             .unwrap_or_else(|| registry().into_iter().next().expect("registry 非空"))
     }
+
+    /// 侧栏可见模块：按置顶 / 排序权重排列，并按搜索词过滤。
+    fn sidebar_modules(&self) -> Vec<PluginMeta> {
+        sorted_module_pairs(&self.module_prefs, &registry())
+            .into_iter()
+            .filter(|(meta, pref)| pref.visible && matches_search(meta, &self.search_query))
+            .map(|(meta, _)| meta)
+            .collect()
+    }
+
+    /// 模块管理页用的全量有序列表（含隐藏项，便于重新显示）。
+    fn ordered_modules(&self) -> Vec<(PluginMeta, ModulePref)> {
+        sorted_module_pairs(&self.module_prefs, &registry())
+    }
+
+    fn can_move_module(&self, id: &str, delta: i32) -> bool {
+        swapped_orders(&self.module_prefs, &registry(), id, delta).is_some()
+    }
+
+    fn persist_module_prefs(&mut self, cx: &mut Context<Self>) {
+        let _ = self.module_store.save(&self.module_prefs);
+        cx.notify();
+    }
+
+    fn toggle_module_visible(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(pref) = self.module_prefs.modules.iter_mut().find(|p| p.id == id) {
+            pref.visible = !pref.visible;
+            self.persist_module_prefs(cx);
+        }
+    }
+
+    fn toggle_module_pinned(&mut self, id: &str, cx: &mut Context<Self>) {
+        let entries = registry();
+        if let Some(pref) = self.module_prefs.modules.iter_mut().find(|p| p.id == id) {
+            pref.pinned = !pref.pinned;
+            normalize_orders(&mut self.module_prefs, &entries);
+            self.persist_module_prefs(cx);
+        }
+    }
+
+    fn move_module(&mut self, id: &str, delta: i32, cx: &mut Context<Self>) {
+        let Some(orders) = swapped_orders(&self.module_prefs, &registry(), id, delta) else {
+            return;
+        };
+        for (module_id, order) in orders {
+            if let Some(pref) = self.module_prefs.modules.iter_mut().find(|p| p.id == module_id) {
+                pref.order = order;
+            }
+        }
+        self.persist_module_prefs(cx);
+    }
+}
+
+/// 注册表与 SQLite 偏好对齐：剔除已下线模块、补默认偏好，并归一化排序值后落盘。
+fn sync_module_prefs(store: &ModulePrefStore) -> ModulePrefsState {
+    let entries = registry();
+    let mut state = store.load();
+    let valid: Vec<&str> = entries.iter().map(|meta| meta.id).collect();
+    state.modules.retain(|pref| valid.contains(&pref.id.as_str()));
+    let known: Vec<String> = state.modules.iter().map(|pref| pref.id.clone()).collect();
+    for (idx, meta) in entries.iter().enumerate() {
+        if !known.iter().any(|id| id == meta.id) {
+            state.modules.push(ModulePref {
+                id: meta.id.to_string(),
+                visible: true,
+                pinned: false,
+                order: (idx as i32 + 1) * 10,
+            });
+        }
+    }
+    normalize_orders(&mut state, &entries);
+    let _ = store.save(&state);
+    state
+}
+
+/// 按「置顶优先 → 排序值 → 注册表默认顺序」排列所有已登记模块。
+fn sorted_module_pairs(
+    state: &ModulePrefsState,
+    entries: &[PluginMeta],
+) -> Vec<(PluginMeta, ModulePref)> {
+    let mut pairs: Vec<(PluginMeta, ModulePref)> = entries
+        .iter()
+        .filter_map(|meta| {
+            state
+                .modules
+                .iter()
+                .find(|pref| pref.id == meta.id)
+                .map(|pref| (meta.clone(), pref.clone()))
+        })
+        .collect();
+    pairs.sort_by(|(a, pa), (b, pb)| {
+        (!pa.pinned)
+            .cmp(&!pb.pinned)
+            .then(pa.order.cmp(&pb.order))
+            .then(a.order.cmp(&b.order))
+    });
+    pairs
+}
+
+fn normalize_orders(state: &mut ModulePrefsState, entries: &[PluginMeta]) {
+    let sorted = sorted_module_pairs(state, entries);
+    for (i, (_, pref)) in sorted.iter().enumerate() {
+        if let Some(target) = state.modules.iter_mut().find(|p| p.id == pref.id) {
+            target.order = (i as i32 + 1) * 10;
+        }
+    }
+}
+
+/// 计算与相邻同置顶分组模块交换顺序后的排序值；越界或跨置顶分组返回 `None`。
+fn swapped_orders(
+    state: &ModulePrefsState,
+    entries: &[PluginMeta],
+    id: &str,
+    delta: i32,
+) -> Option<Vec<(String, i32)>> {
+    let mut sorted = sorted_module_pairs(state, entries);
+    let idx = sorted.iter().position(|(meta, _)| meta.id == id)? as i32;
+    let target = idx + delta;
+    if target < 0 || target as usize >= sorted.len() {
+        return None;
+    }
+    if sorted[idx as usize].1.pinned != sorted[target as usize].1.pinned {
+        return None;
+    }
+    sorted.swap(idx as usize, target as usize);
+    Some(
+        sorted
+            .iter()
+            .enumerate()
+            .map(|(i, (_, pref))| (pref.id.clone(), (i as i32 + 1) * 10))
+            .collect(),
+    )
+}
+
+fn matches_search(meta: &PluginMeta, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    meta.name.to_lowercase().contains(&query)
+        || meta.description.to_lowercase().contains(&query)
+        || meta.id.contains(&query)
 }
 
 impl Render for Workbench {
@@ -96,7 +267,7 @@ impl Workbench {
     /// 标准 Sidebar：header 真实 Input，主体分组菜单，footer 放置设置条目。
     fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut menu = SidebarMenu::new();
-        for meta in registry() {
+        for meta in self.sidebar_modules() {
             let selected = !self.show_settings && self.selected == meta.id;
             let id = meta.id;
             let mut item = SidebarMenuItem::new(meta.name)
@@ -163,6 +334,7 @@ impl Workbench {
                 match meta.id {
                     "pip" => self.pip.clone().into_any_element(),
                     "nacos" => self.nacos.clone().into_any_element(),
+                    "jdk" => self.jdk.clone().into_any_element(),
                     _ => self.render_placeholder(&meta, cx),
                 }
             }
@@ -207,7 +379,7 @@ impl Workbench {
     }
 
     /// 统一「配置」入口：外观偏好 + 模块管理同处一个 Settings，分两页。
-    fn render_settings(&self, _cx: &mut Context<Self>) -> AnyElement {
+    fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let prefs = self.prefs.downgrade();
         let prefs_root = prefs.clone();
         let prefs_winsw = prefs.clone();
@@ -257,15 +429,38 @@ impl Workbench {
             }
         };
 
-        let module_rows: Vec<SettingItem> = registry()
+        let weak = cx.weak_entity();
+        let module_rows: Vec<SettingItem> = self
+            .ordered_modules()
             .into_iter()
-            .map(|meta| {
+            .enumerate()
+            .map(|(idx, (meta, pref))| {
                 let built = meta.built;
-                let meta = meta.clone();
+                let id = meta.id.to_string();
+                let visible = pref.visible;
+                let pinned = pref.pinned;
+                let up_enabled = self.can_move_module(meta.id, -1);
+                let down_enabled = self.can_move_module(meta.id, 1);
+                let w_visible = weak.clone();
+                let w_pinned = weak.clone();
+                let w_up = weak.clone();
+                let w_down = weak.clone();
+                let id_visible = id.clone();
+                let id_pinned = id.clone();
+                let id_up = id.clone();
+                let id_down = id.clone();
                 SettingItem::render(move |_opts, _window, cx| {
+                    let w_visible = w_visible.clone();
+                    let w_pinned = w_pinned.clone();
+                    let w_up = w_up.clone();
+                    let w_down = w_down.clone();
+                    let id_visible = id_visible.clone();
+                    let id_pinned = id_pinned.clone();
+                    let id_up = id_up.clone();
+                    let id_down = id_down.clone();
                     h_flex()
                         .items_center()
-                        .gap_3()
+                        .gap_2()
                         .py_1p5()
                         .child(
                             v_flex()
@@ -289,6 +484,60 @@ impl Workbench {
                         } else {
                             Tag::secondary().child(div().child("占位"))
                         })
+                        .child(
+                            Button::new(("module-up", idx))
+                                .ghost()
+                                .xsmall()
+                                .label("↑")
+                                .disabled(!up_enabled)
+                                .on_click(move |_event, _window, cx| {
+                                    if let Some(this) = w_up.upgrade() {
+                                        this.update(cx, |this, cx| {
+                                            this.move_module(&id_up, -1, cx)
+                                        });
+                                    }
+                                }),
+                        )
+                        .child(
+                            Button::new(("module-down", idx))
+                                .ghost()
+                                .xsmall()
+                                .label("↓")
+                                .disabled(!down_enabled)
+                                .on_click(move |_event, _window, cx| {
+                                    if let Some(this) = w_down.upgrade() {
+                                        this.update(cx, |this, cx| {
+                                            this.move_module(&id_down, 1, cx)
+                                        });
+                                    }
+                                }),
+                        )
+                        .child(
+                            Button::new(("module-pin", idx))
+                                .ghost()
+                                .xsmall()
+                                .label(if pinned { "取消置顶" } else { "置顶" })
+                                .on_click(move |_event, _window, cx| {
+                                    if let Some(this) = w_pinned.upgrade() {
+                                        this.update(cx, |this, cx| {
+                                            this.toggle_module_pinned(&id_pinned, cx)
+                                        });
+                                    }
+                                }),
+                        )
+                        .child(
+                            Button::new(("module-visible", idx))
+                                .outline()
+                                .xsmall()
+                                .label(if visible { "显示" } else { "隐藏" })
+                                .on_click(move |_event, _window, cx| {
+                                    if let Some(this) = w_visible.upgrade() {
+                                        this.update(cx, |this, cx| {
+                                            this.toggle_module_visible(&id_visible, cx)
+                                        });
+                                    }
+                                }),
+                        )
                 })
             })
             .collect();
@@ -323,7 +572,7 @@ impl Workbench {
             )
             .page(
                 SettingPage::new("模块管理")
-                    .description("内置模块的接通状态；显隐与排序为后续功能，当前版本占位。")
+                    .description("控制侧栏模块的显隐、置顶与顺序；偏好保存到本地数据库。")
                     .group(SettingGroup::new().title("内置模块").items(module_rows)),
             )
             .page(
@@ -334,24 +583,24 @@ impl Workbench {
                             .title("部署与运行环境")
                             .item(
                                 SettingItem::new(
-                                    "部署根目录",
+                                    "存储目录",
                                     SettingField::render(move |_opts, _window, cx| {
                                         let w = prefs_root.clone();
                                         let value = w
                                             .upgrade()
-                                            .map(|e| e.read(cx).deploy_root().to_string())
+                                            .map(|e| e.read(cx).storage_dir().to_string())
                                             .unwrap_or_default();
                                         service_path_row(
                                             value,
                                             "选择目录",
-                                            ServiceField::DeployRoot,
+                                            ServiceField::StorageDir,
                                             "svc-pick-root",
                                             w,
                                             cx,
                                         )
                                     }),
                                 )
-                                .description("各服务版本解压到该目录下的独立子目录"),
+                                .description("应用存储根目录；Nacos、JDK 等服务与模块安装在其 apps 子目录下"),
                             )
                             .item(
                                 SettingItem::new(
@@ -399,5 +648,128 @@ impl Workbench {
             );
 
         div().size_full().child(settings).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = env::temp_dir().join(format!(
+            "envtoys-workbench-{tag}-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn sync_module_prefs_fills_registry_and_drops_stale_entries() {
+        let dir = temp_dir("sync");
+        let path = dir.join("envtoys.db");
+        let store = ModulePrefStore::new(&path);
+        store
+            .save(&ModulePrefsState {
+                modules: vec![
+                    ModulePref {
+                        id: "pip".into(),
+                        visible: false,
+                        pinned: true,
+                        order: 5,
+                    },
+                    ModulePref {
+                        id: "removed-module".into(),
+                        visible: true,
+                        pinned: false,
+                        order: 1,
+                    },
+                ],
+            })
+            .expect("save initial");
+
+        let synced = sync_module_prefs(&store);
+        let ids: Vec<&str> = synced.modules.iter().map(|p| p.id.as_str()).collect();
+        assert!(ids.contains(&"pip"));
+        assert!(ids.contains(&"nacos"));
+        assert!(ids.contains(&"db"));
+        assert!(!ids.contains(&"removed-module"));
+        let pip = synced.modules.iter().find(|p| p.id == "pip").unwrap();
+        assert!(!pip.visible);
+        assert!(pip.pinned);
+        assert!(path.exists());
+
+        // 再次同步保持幂等。
+        assert_eq!(sync_module_prefs(&store), synced);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sorting_respects_pinned_then_order_then_registry_order() {
+        let entries = registry();
+        let state = ModulePrefsState {
+            modules: vec![
+                ModulePref { id: "pip".into(), visible: true, pinned: false, order: 30 },
+                ModulePref { id: "nacos".into(), visible: true, pinned: false, order: 10 },
+                ModulePref { id: "db".into(), visible: true, pinned: true, order: 20 },
+            ],
+        };
+        let ids: Vec<&str> = sorted_module_pairs(&state, &entries)
+            .into_iter()
+            .map(|(meta, _)| meta.id)
+            .collect();
+        assert_eq!(ids, vec!["db", "nacos", "pip"]);
+    }
+
+    #[test]
+    fn swapped_orders_moves_within_pinned_group_only() {
+        let entries = registry();
+        let state = ModulePrefsState {
+            modules: vec![
+                ModulePref { id: "pip".into(), visible: true, pinned: false, order: 10 },
+                ModulePref { id: "nacos".into(), visible: true, pinned: false, order: 20 },
+                ModulePref { id: "db".into(), visible: true, pinned: false, order: 30 },
+            ],
+        };
+        let orders = swapped_orders(&state, &entries, "nacos", -1).expect("swap within group");
+        assert_eq!(orders[0], ("nacos".to_string(), 10));
+        assert_eq!(orders[1], ("pip".to_string(), 20));
+        assert_eq!(orders[2], ("db".to_string(), 30));
+
+        // 越界不允许。
+        assert!(swapped_orders(&state, &entries, "pip", -1).is_none());
+        assert!(swapped_orders(&state, &entries, "db", 1).is_none());
+
+        // 跨置顶分组移动不允许。
+        let mut pinned = state;
+        pinned.modules.iter_mut().find(|p| p.id == "db").unwrap().pinned = true;
+        assert!(swapped_orders(&pinned, &entries, "db", -1).is_none());
+        assert!(swapped_orders(&pinned, &entries, "nacos", 1).is_none());
+    }
+
+    #[test]
+    fn search_matches_name_description_and_id_case_insensitively() {
+        let entries = registry();
+        let pip = entries.iter().find(|m| m.id == "pip").unwrap();
+        let nacos = entries.iter().find(|m| m.id == "nacos").unwrap();
+        assert!(matches_search(pip, ""));
+        assert!(matches_search(pip, "python"));
+        assert!(matches_search(pip, "PYTHON"));
+        assert!(matches_search(pip, "uv"));
+        assert!(matches_search(pip, "pip"));
+        assert!(!matches_search(pip, "nacos"));
+        assert!(matches_search(nacos, "服务部署"));
     }
 }

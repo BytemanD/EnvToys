@@ -4,13 +4,15 @@
 //! 失败时把 stderr/stdout 如实带回；状态解析只做保守匹配，识别不出标 `Unknown`。
 
 use std::fs;
-use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use zip::ZipArchive;
 
-use crate::core::command::{CommandOutput, run_command_with_timeout, spawn_detached};
+pub(crate) use crate::core::archive::{common_top_dir, extract_zip};
+use crate::core::command::{
+    CommandOutput, run_command_text_status, run_command_with_timeout, spawn_detached,
+};
 use crate::plugins::nacos::config_service::NacosConfig;
 use crate::plugins::nacos::models::{NacosInstance, ServiceStatus};
 use crate::plugins::nacos::store::NacosStore;
@@ -176,6 +178,7 @@ impl NacosService {
     }
 
     /// 执行一条 WinSW 命令；该版本 WinSW 全部子命令都接配置 xml 路径。
+    /// `status` 以 stdout 文本为准，非零退出码属正常语义，不按命令失败记日志。
     fn run_winsw(
         &self,
         cfg: &NacosConfig,
@@ -183,7 +186,11 @@ impl NacosService {
         target: &str,
         timeout: Duration,
     ) -> CommandOutput {
-        run_command_with_timeout(cfg.winsw_exe(), &[cmd, target], &[], timeout)
+        if cmd == "status" {
+            run_command_text_status(cfg.winsw_exe(), &[cmd, target], &[], timeout)
+        } else {
+            run_command_with_timeout(cfg.winsw_exe(), &[cmd, target], &[], timeout)
+        }
     }
 
     /// 查询单个实例当前状态；status 命令经统一封装，输出与退出码由命令层记录。
@@ -379,87 +386,6 @@ fn parse_status(output: &CommandOutput) -> (ServiceStatus, String) {
     (status, text)
 }
 
-/// 压缩包内是否所有条目共享同一个顶层目录；返回该目录名。
-fn common_top_dir<R: Read + Seek>(archive: &ZipArchive<R>) -> Option<String> {
-    let mut top: Option<String> = None;
-    for name in archive.file_names() {
-        let first = name.split(|c: char| c == '/' || c == '\\').next()?;
-        if first.is_empty() || first == ".." {
-            continue;
-        }
-        match &top {
-            None => top = Some(first.to_string()),
-            Some(existing) if existing != first => return None,
-            Some(_) => {}
-        }
-    }
-    top
-}
-
-/// 解压 zip 到目标目录；`strip_top` 为压缩包公共顶层目录名时剥离该前缀。
-/// 拒绝 `..` 路径穿越，目录 / 文件分别落盘。
-fn extract_zip<R: Read + Seek>(
-    archive: &mut ZipArchive<R>,
-    target_dir: &Path,
-    strip_top: Option<&str>,
-) -> Result<(), String> {
-    fs::create_dir_all(target_dir).map_err(|e| format!("创建部署目录失败: {e}"))?;
-
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(|e| format!("读取压缩条目失败: {e}"))?;
-        let rel_name = match strip_top {
-            Some(top) => strip_top_prefix(entry.name(), top),
-            None => entry.name(),
-        };
-        if rel_name.is_empty() {
-            continue;
-        }
-        let rel = sanitize_entry(rel_name)?;
-        let out_path = target_dir.join(&rel);
-
-        if entry.is_dir() {
-            fs::create_dir_all(&out_path).map_err(|e| format!("创建目录失败: {e}"))?;
-        } else {
-            if let Some(parent) = out_path.parent() {
-                fs::create_dir_all(parent).map_err(|e| format!("创建父目录失败: {e}"))?;
-            }
-            let mut out = fs::File::create(&out_path).map_err(|e| format!("写入文件失败: {e}"))?;
-            std::io::copy(&mut entry, &mut out).map_err(|e| format!("解压文件失败: {e}"))?;
-        }
-    }
-    Ok(())
-}
-
-/// 剥离压缩条目顶层目录前缀（兼容 `/` 与 `\` 分隔符）。
-fn strip_top_prefix<'a>(name: &'a str, top: &str) -> &'a str {
-    let forward = format!("{top}/");
-    let back = format!("{top}\\");
-    if let Some(rest) = name.strip_prefix(&forward) {
-        rest
-    } else if let Some(rest) = name.strip_prefix(&back) {
-        rest
-    } else {
-        name
-    }
-}
-
-/// 校验 zip 条目相对路径：拒绝绝对路径与 `..` 穿越；返回安全的相对路径。
-fn sanitize_entry(name: &str) -> Result<PathBuf, String> {
-    let cleaned = name.replace('\\', "/");
-    let mut rel = PathBuf::new();
-    for component in cleaned.split('/') {
-        match component {
-            "" | "." => {}
-            ".." => return Err(format!("压缩包包含非法路径条目: {name}")),
-            other => rel.push(other),
-        }
-    }
-    if rel.as_os_str().is_empty() {
-        Err(format!("压缩包包含空路径条目: {name}"))
-    } else {
-        Ok(rel)
-    }
-}
 
 fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or_default().trim().to_string()
@@ -476,6 +402,7 @@ fn now_epoch_secs() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::archive::sanitize_entry;
     use crate::core::service_config::ServiceConfig;
     use crate::plugins::nacos::config_service::NacosConfig;
     use std::env;
@@ -585,7 +512,7 @@ mod tests {
     fn generate_xml_escapes_special_chars_and_keeps_layout() {
         let cfg = NacosConfig {
             service: ServiceConfig {
-                deploy_root: "D:/Apps/nacos".into(),
+                storage_dir: "D:/Apps/nacos".into(),
                 winsw_exe: "D:/Tools/WinSW.exe".into(),
                 java_home: "D:\\Users\\byteman\\.jdks\\jdk-21".into(),
             },
@@ -607,7 +534,7 @@ mod tests {
         // 特殊字符转义
         let special = NacosConfig {
             service: ServiceConfig {
-                deploy_root: String::new(),
+                storage_dir: String::new(),
                 winsw_exe: String::new(),
                 java_home: "C:\\JDK\\path & \"quoted\" <tag>".into(),
             },
@@ -753,7 +680,7 @@ mod tests {
     fn test_config(root: &Path) -> NacosConfig {
         NacosConfig {
             service: ServiceConfig {
-                deploy_root: root.to_string_lossy().into_owned(),
+                storage_dir: root.to_string_lossy().into_owned(),
                 winsw_exe: "winsw.exe".into(),
                 java_home: "C:\\jdk".into(),
             },
@@ -933,5 +860,33 @@ mod tests {
         assert!(target.join("bin/startup.cmd").is_file());
         assert!(target.join("conf/application.properties").is_file());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_status_reads_winsw_v3_text_regardless_of_exit_code() {
+        let make = |exit_code: i32, stdout: &str| CommandOutput {
+            command: vec!["WinSW.exe".into(), "status".into()],
+            exit_code: Some(exit_code),
+            stdout: stdout.into(),
+            stderr: String::new(),
+            timed_out: false,
+        };
+        // WinSW v3：Active 状态退出码为 1，Inactive (stopped) 为 0，NonExistent 为 1060。
+        assert_eq!(parse_status(&make(1, "Active (running)")).0, ServiceStatus::Running);
+        assert_eq!(parse_status(&make(1, "Active (starting)")).0, ServiceStatus::Starting);
+        assert_eq!(parse_status(&make(1, "Active (stopping)")).0, ServiceStatus::Stopping);
+        assert_eq!(parse_status(&make(0, "Inactive (stopped)")).0, ServiceStatus::Stopped);
+        assert_eq!(parse_status(&make(1060, "NonExistent")).0, ServiceStatus::Unknown);
+        assert_eq!(
+            parse_status(&CommandOutput {
+                command: vec!["WinSW.exe".into(), "status".into()],
+                exit_code: Some(-1),
+                stdout: String::new(),
+                stderr: "Command timed out after 15000ms".into(),
+                timed_out: true,
+            })
+            .0,
+            ServiceStatus::Unknown
+        );
     }
 }

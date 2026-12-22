@@ -1,26 +1,32 @@
-//! 应用级通用部署 / 服务运行环境配置：部署根目录、WinSW.exe、JAVA_HOME。
+//! 应用级通用存储 / 服务运行环境配置：存储目录、WinSW.exe、JAVA_HOME。
 //!
-//! 跨模块复用，不绑定 Nacos 等具体插件；后续其他服务部署模块从这里读取与保存。
+//! 跨模块复用，不绑定 Nacos 等具体插件；存储目录用于存放应用数据（如数据库、日志），
+//! 服务与插件实际部署在其 `apps` 子目录下（Nacos、JDK、后续数据库服务等）。
+//!
+//! 配置键演进：`nacos.deploy_root` / `deploy.root` 曾是「部署目录」本身（形如 `xxxx\apps`），
+//! 现统一为 `storage.dir`（形如 `xxxx`）；读取旧键时自动剥去末尾的 `apps` 段完成迁移。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::core::db::AppDatabase;
 use crate::core::paths::AppPaths;
 
-const KEY_DEPLOY_ROOT: &str = "deploy.root";
+const KEY_STORAGE_DIR: &str = "storage.dir";
 const KEY_WINSW_EXE: &str = "service.winsw_exe";
 const KEY_JAVA_HOME: &str = "service.java_home";
 
-/// 旧 Nacos 命名空间遗留键：仅做兼容读取，不回写、不删除。
-const LEGACY_DEPLOY_ROOT: &str = "nacos.deploy_root";
+/// 旧「部署目录」键：其值是 `<存储目录>/apps`，迁移为存储目录时需剥去 `apps`。
+const LEGACY_DEPLOY_ROOT: &str = "deploy.root";
+/// 更早的 Nacos 命名空间遗留键：仅做兼容读取，不回写、不删除。
+const LEGACY_NACOS_DEPLOY_ROOT: &str = "nacos.deploy_root";
 const LEGACY_WINSW_EXE: &str = "nacos.winsw_exe";
 const LEGACY_JAVA_HOME: &str = "nacos.java_home";
 
-/// 通用服务运行环境配置。
+/// 应用级通用存储与服务运行环境配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceConfig {
-    /// 各服务版本解压到该目录下的独立子目录。
-    pub deploy_root: String,
+    /// 应用存储根目录：数据库、日志、服务安装等都位于其下；服务实际部署在 `apps` 子目录。
+    pub storage_dir: String,
     /// WinSW.exe 可执行文件路径。
     pub winsw_exe: String,
     /// JDK 目录（写入服务 xml 的 `JAVA_HOME` 环境变量）。
@@ -34,7 +40,7 @@ impl Default for ServiceConfig {
             .to_string_lossy()
             .into_owned();
         Self {
-            deploy_root: root,
+            storage_dir: root,
             winsw_exe: String::new(),
             java_home: String::new(),
         }
@@ -42,7 +48,7 @@ impl Default for ServiceConfig {
 }
 
 impl ServiceConfig {
-    /// 从默认 SQLite 读取配置；缺失或空值回退默认。旧 `nacos.*` 键仅作兼容回退读取。
+    /// 从默认 SQLite 读取配置；缺失或空值回退默认。旧键仅作兼容回退读取。
     pub fn load() -> Self {
         let Ok(db) = AppDatabase::open(AppPaths::discover().db_file()) else {
             return Self::default();
@@ -56,8 +62,15 @@ impl ServiceConfig {
         let pick = |new: &str, legacy: &str| -> Option<String> {
             non_empty(db.pref_get(new)).or_else(|| non_empty(db.pref_get(legacy)))
         };
+        let storage_dir = non_empty(db.pref_get(KEY_STORAGE_DIR))
+            .or_else(|| {
+                non_empty(db.pref_get(LEGACY_DEPLOY_ROOT))
+                    .or_else(|| non_empty(db.pref_get(LEGACY_NACOS_DEPLOY_ROOT)))
+                    .map(storage_dir_from_legacy_deploy_root)
+            })
+            .unwrap_or(default.storage_dir);
         Self {
-            deploy_root: pick(KEY_DEPLOY_ROOT, LEGACY_DEPLOY_ROOT).unwrap_or(default.deploy_root),
+            storage_dir,
             winsw_exe: pick(KEY_WINSW_EXE, LEGACY_WINSW_EXE).unwrap_or_default(),
             java_home: pick(KEY_JAVA_HOME, LEGACY_JAVA_HOME).unwrap_or_default(),
         }
@@ -68,14 +81,19 @@ impl ServiceConfig {
         let Ok(db) = AppDatabase::open(AppPaths::discover().db_file()) else {
             return;
         };
-        let _ = db.pref_set(KEY_DEPLOY_ROOT, &self.deploy_root);
+        let _ = db.pref_set(KEY_STORAGE_DIR, &self.storage_dir);
         let _ = db.pref_set(KEY_WINSW_EXE, &self.winsw_exe);
         let _ = db.pref_set(KEY_JAVA_HOME, &self.java_home);
     }
 
-    /// 部署根目录的 PathBuf 形态。
+    /// 存储目录的 PathBuf 形态。
+    pub fn storage_dir_path(&self) -> PathBuf {
+        PathBuf::from(&self.storage_dir)
+    }
+
+    /// 实际部署目录：`<存储目录>/apps`，各服务 / 模块在其下建独立子目录。
     pub fn deploy_root_path(&self) -> PathBuf {
-        PathBuf::from(&self.deploy_root)
+        self.storage_dir_path().join("apps")
     }
 
     /// 必备配置是否齐全（WinSW 与 JAVA_HOME 为空时不执行安装 / 部署）。
@@ -92,6 +110,22 @@ impl ServiceConfig {
 
 fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.trim().is_empty())
+}
+
+/// 旧部署目录形如 `xxxx\apps`；剥去末尾 `apps` 段得到存储目录 `xxxx`。
+fn storage_dir_from_legacy_deploy_root(value: String) -> String {
+    let trimmed = value.trim().trim_end_matches(['\\', '/']).to_string();
+    let path = Path::new(&trimmed);
+    if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("apps"))
+    {
+        if let Some(parent) = path.parent() {
+            return parent.to_string_lossy().into_owned();
+        }
+    }
+    value
 }
 
 #[cfg(test)]
@@ -120,20 +154,46 @@ mod tests {
     }
 
     #[test]
+    fn deploy_root_adds_apps_layer_above_storage_dir() {
+        let mut cfg = ServiceConfig::default();
+        cfg.storage_dir = "D:\\EnvToys".into();
+        assert_eq!(cfg.storage_dir_path(), PathBuf::from("D:\\EnvToys"));
+        assert_eq!(cfg.deploy_root_path(), PathBuf::from("D:\\EnvToys\\apps"));
+    }
+
+    #[test]
+    fn legacy_deploy_root_migrates_to_storage_dir_without_apps_suffix() {
+        assert_eq!(
+            storage_dir_from_legacy_deploy_root("D:\\EnvToys\\apps".into()),
+            "D:\\EnvToys"
+        );
+        assert_eq!(
+            storage_dir_from_legacy_deploy_root("D:\\EnvToys\\apps\\".into()),
+            "D:\\EnvToys"
+        );
+        assert_eq!(
+            storage_dir_from_legacy_deploy_root("D:\\EnvToys".into()),
+            "D:\\EnvToys"
+        );
+    }
+
+    #[test]
     fn roundtrip_persists_to_db_and_new_key_wins() {
         let dir = temp_dir("store");
         let db = AppDatabase::open(dir.join("envtoys.db")).expect("open db");
-        db.pref_set(KEY_DEPLOY_ROOT, "D:\\Apps\\svc").expect("set root");
+        db.pref_set(KEY_STORAGE_DIR, "D:\\EnvToys").expect("set storage");
         db.pref_set(KEY_WINSW_EXE, "D:\\Tools\\WinSW.exe").expect("set winsw");
         db.pref_set(KEY_JAVA_HOME, "D:\\JDK\\jdk-21").expect("set java");
 
         // 旧键也写一份：新键存在时必须以新键为准。
-        db.pref_set(LEGACY_DEPLOY_ROOT, "D:\\Legacy\\nacos").expect("set legacy root");
+        db.pref_set(LEGACY_DEPLOY_ROOT, "D:\\Legacy\\apps").expect("set legacy root");
+        db.pref_set(LEGACY_NACOS_DEPLOY_ROOT, "D:\\Legacy\\nacos").expect("set nacos root");
         db.pref_set(LEGACY_WINSW_EXE, "D:\\Legacy\\WinSW.exe").expect("set legacy winsw");
         db.pref_set(LEGACY_JAVA_HOME, "D:\\Legacy\\jdk").expect("set legacy java");
 
         let cfg = ServiceConfig::load_from(&db);
-        assert_eq!(cfg.deploy_root, "D:\\Apps\\svc");
+        assert_eq!(cfg.storage_dir, "D:\\EnvToys");
+        assert_eq!(cfg.deploy_root_path(), PathBuf::from("D:\\EnvToys\\apps"));
         assert_eq!(cfg.winsw_exe, "D:\\Tools\\WinSW.exe");
         assert_eq!(cfg.java_home, "D:\\JDK\\jdk-21");
         let _ = fs::remove_dir_all(&dir);
@@ -143,12 +203,13 @@ mod tests {
     fn legacy_keys_fall_back_when_new_key_missing() {
         let dir = temp_dir("legacy");
         let db = AppDatabase::open(dir.join("envtoys.db")).expect("open db");
-        db.pref_set(LEGACY_DEPLOY_ROOT, "D:\\Legacy\\nacos").expect("set legacy root");
+        db.pref_set(LEGACY_DEPLOY_ROOT, "D:\\Legacy\\apps").expect("set legacy root");
         db.pref_set(LEGACY_WINSW_EXE, "D:\\Legacy\\WinSW.exe").expect("set legacy winsw");
         db.pref_set(LEGACY_JAVA_HOME, "D:\\Legacy\\jdk").expect("set legacy java");
 
         let cfg = ServiceConfig::load_from(&db);
-        assert_eq!(cfg.deploy_root, "D:\\Legacy\\nacos");
+        assert_eq!(cfg.storage_dir, "D:\\Legacy");
+        assert_eq!(cfg.deploy_root_path(), PathBuf::from("D:\\Legacy\\apps"));
         assert_eq!(cfg.winsw_exe, "D:\\Legacy\\WinSW.exe");
         assert_eq!(cfg.java_home, "D:\\Legacy\\jdk");
         let _ = fs::remove_dir_all(&dir);

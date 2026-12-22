@@ -106,6 +106,20 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             status_detail TEXT NOT NULL DEFAULT '',
             created_at INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS jdk_installs (
+            id TEXT PRIMARY KEY,
+            vendor TEXT NOT NULL,
+            version TEXT NOT NULL,
+            major INTEGER NOT NULL,
+            install_dir TEXT NOT NULL,
+            java_home TEXT NOT NULL,
+            source_url TEXT NOT NULL DEFAULT '',
+            sha256 TEXT NOT NULL DEFAULT '',
+            is_default INTEGER NOT NULL DEFAULT 0,
+            managed INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL
+        );
         "#,
     )
 }

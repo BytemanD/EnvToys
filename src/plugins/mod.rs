@@ -1,3 +1,4 @@
+pub mod jdk;
 pub mod nacos;
 pub mod pip;
 
@@ -18,6 +19,14 @@ pub fn registry() -> Vec<PluginMeta> {
             built: true,
         },
         PluginMeta {
+            id: "jdk",
+            name: "JDK 管理",
+            description: "多版本归档安装 · JAVA_HOME 切换",
+            icon: IconName::Cpu,
+            order: 30,
+            built: true,
+        },
+        PluginMeta {
             id: "nacos",
             name: "Nacos",
             description: "Nacos 服务部署与状态管理（多版本共存）",
@@ -30,7 +39,7 @@ pub fn registry() -> Vec<PluginMeta> {
             name: "数据库服务",
             description: "本地数据库服务状态（占位）",
             icon: IconName::Database,
-            order: 30,
+            order: 40,
             built: false,
         },
     ]

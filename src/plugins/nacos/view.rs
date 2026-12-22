@@ -4,7 +4,7 @@
 //! 与标准组件渲染。所有子进程 / 文件选择都在后台执行器里跑，UI 线程不阻塞。
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::{
     ActiveTheme as _, Disableable, Sizable,
@@ -37,9 +37,16 @@ enum StatusTone {
     Error,
 }
 
-/// 启停轮询间隔与最大轮次（2s × 15 = 30s 上限）。
+/// 启停轮询间隔与总时间预算。Nacos 是 Java 服务，完整启停常需十几到几十秒，
+/// 按时间而非固定轮数收敛（每轮 status 查询本身也要耗时）。
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
-const POLL_MAX_ROUNDS: u32 = 15;
+const POLL_TIMEOUT: Duration = Duration::from_secs(90);
+/// 动作发起后的宽限期：WinSW `--no-wait` 返回时 SCM 可能仍报旧终态
+/// （启动后短暂 `Inactive (stopped)`、关闭后短暂 `Active (running)`），
+/// 这段时间内不判失败/超时，界面维持本动作的过渡态。
+const GRACE_PERIOD: Duration = Duration::from_secs(10);
+/// 动作超时后后台继续校准单行状态的时长（不锁按钮、不改状态栏）。
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// 非提权下执行服务写操作时的提示文案。
 const ADMIN_REQUIRED_MSG: &str = "请以管理员身份运行本应用后再操作服务";
@@ -163,6 +170,13 @@ impl NacosPanel {
                     Some(_) => this.instances.len().checked_sub(1),
                     None => (!this.instances.is_empty()).then_some(0),
                 };
+                // 刷新整表时若启停动作仍在进行，以本地过渡态覆盖实时快照，
+                // 避免旧状态提前放开按钮或与动作轮询互相打架。
+                if let Some((id, action)) = this.row_action.clone() {
+                    if action.is_transition() {
+                        this.apply_row_status(&id, action.transitional_status(), String::new());
+                    }
+                }
                 this.busy = false;
                 this.set_status(
                     format!("共 {} 个 Nacos 实例", this.instances.len()),
@@ -349,13 +363,37 @@ impl NacosPanel {
                 return;
             }
 
-            // Start/Stop：spawn 失败仅作兜底提示，不进入终态判定。
+            // Start/Stop：spawn 失败直接定性，不进入状态轮询。
             let spawned = match outcome {
                 ActionOutcome::Detached(ok) => ok,
                 ActionOutcome::Blocked(_) => unreachable!(),
             };
-            let cmd_error = (!spawned).then(|| "命令进程未能启动".to_string());
+            if !spawned {
+                let updated = this.update(cx, |this, cx| {
+                    this.row_action = None;
+                    this.apply_row_status(
+                        &service_id,
+                        ServiceStatus::Unknown,
+                        "命令进程未能启动".to_string(),
+                    );
+                    match action {
+                        InstanceAction::Start => {
+                            this.set_status("启动失败：命令进程未能启动", StatusTone::Error)
+                        }
+                        InstanceAction::Stop => {
+                            this.set_status("关闭结果未知：命令进程未能启动", StatusTone::Warning)
+                        }
+                        InstanceAction::Uninstall | InstanceAction::Delete => unreachable!(),
+                    }
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    tracing::error!("action: 更新 {service_id} spawn 失败状态失败");
+                }
+                return;
+            }
 
+            let started_at = Instant::now();
             // 首轮 status 即时检测（不等轮询间隔）。
             let mut last = {
                 let cfg = cfg.clone();
@@ -365,15 +403,17 @@ impl NacosPanel {
                     .spawn(async move { service.check_status(&cfg, &xml_path) })
                     .await
             };
-            let mut rounds = 1u32;
 
             loop {
                 let (status, detail) = last.clone();
-                if is_terminal(status) || rounds >= POLL_MAX_ROUNDS {
+                let elapsed = started_at.elapsed();
+                if !should_continue_polling(action, status, elapsed, POLL_TIMEOUT) {
                     break;
                 }
+                // 宽限期内仍报旧终态时，界面维持过渡态，不提前放开启停按钮。
+                let display = display_status_during_action(action, status, elapsed);
                 let updated = this.update(cx, |this, cx| {
-                    this.apply_row_status(&service_id, status, detail);
+                    this.apply_row_status(&service_id, display, detail);
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -388,24 +428,23 @@ impl NacosPanel {
                         .spawn(async move { service.check_status(&cfg, &xml_path) })
                         .await
                 };
-                rounds += 1;
             }
 
             let (status, detail) = last;
+            let final_status = display_status_during_action(action, status, started_at.elapsed());
             let detail_summary = first_line(&detail);
+            let needs_settle = !is_success_terminal(action, final_status);
             let updated = this.update(cx, |this, cx| {
                 this.row_action = None;
-                this.apply_row_status(&service_id, status, detail);
+                this.apply_row_status(&service_id, final_status, detail);
                 match action {
-                    InstanceAction::Start => match status {
+                    InstanceAction::Start => match final_status {
                         ServiceStatus::Running => {
                             this.set_status(format!("启动 {service_id} 完成"), StatusTone::Success)
                         }
                         ServiceStatus::Stopped => {
                             let reason = if !detail_summary.is_empty() {
                                 detail_summary.clone()
-                            } else if let Some(err) = cmd_error.as_ref() {
-                                err.clone()
                             } else {
                                 "服务未进入运行状态".to_string()
                             };
@@ -413,24 +452,74 @@ impl NacosPanel {
                         }
                         _ => this.set_status("启动超时，服务可能仍在启动中", StatusTone::Warning),
                     },
-                    InstanceAction::Stop => match status {
+                    InstanceAction::Stop => match final_status {
                         ServiceStatus::Stopped => {
                             this.set_status(format!("关闭 {service_id} 完成"), StatusTone::Success)
                         }
-                        ServiceStatus::Unknown if cmd_error.is_some() => {
-                            this.set_status(
-                                format!("关闭结果未知：{}", cmd_error.as_deref().unwrap_or_default()),
-                                StatusTone::Warning,
-                            )
-                        }
+                        ServiceStatus::Running => this.set_status(
+                            format!("关闭未完成，{service_id} 仍在运行"),
+                            StatusTone::Warning,
+                        ),
                         _ => this.set_status("关闭超时，服务可能仍在停止中", StatusTone::Warning),
                     },
                     InstanceAction::Uninstall | InstanceAction::Delete => unreachable!(),
+                }
+                // 未到达目标终态时后台继续校准单行状态，避免服务稍后真正启停完成后
+                // 界面长期停留在旧状态；不锁按钮、不覆盖状态栏消息。
+                if needs_settle {
+                    this.spawn_settle_poll(
+                        action,
+                        service_id.clone(),
+                        xml_path.clone(),
+                        cfg.clone(),
+                        service.clone(),
+                        cx,
+                    );
                 }
                 cx.notify();
             });
             if updated.is_err() {
                 tracing::error!("action: 更新 {service_id} 终态失败");
+            }
+        })
+        .detach();
+    }
+
+    /// 动作预算耗尽后的单行状态校准：只更新对应行的状态标签，
+    /// 不锁按钮、不改状态栏消息；到达目标终态或校准超时即结束。
+    fn spawn_settle_poll(
+        &mut self,
+        action: InstanceAction,
+        service_id: String,
+        xml_path: String,
+        cfg: NacosConfig,
+        service: NacosService,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let deadline = Instant::now() + SETTLE_TIMEOUT;
+            loop {
+                cx.background_executor().timer(POLL_INTERVAL).await;
+                if Instant::now() >= deadline {
+                    break;
+                }
+                let (status, detail) = {
+                    let cfg = cfg.clone();
+                    let service = service.clone();
+                    let xml_path = xml_path.clone();
+                    cx.background_executor()
+                        .spawn(async move { service.check_status(&cfg, &xml_path) })
+                        .await
+                };
+                // 此时已过宽限期，任一确定终态都可结束校准（目标终态也算）。
+                let done = is_success_terminal(action, status) || !is_non_terminal(status);
+                let updated = this.update(cx, |this, cx| {
+                    this.apply_row_status(&service_id, status, detail);
+                    cx.notify();
+                });
+                if updated.is_err() || done {
+                    break;
+                }
             }
         })
         .detach();
@@ -525,6 +614,20 @@ impl InstanceAction {
             Self::Uninstall => "卸载",
             Self::Delete => "删除",
         }
+    }
+
+    /// 启停动作期间界面应展示的过渡态。
+    fn transitional_status(self) -> ServiceStatus {
+        match self {
+            Self::Start => ServiceStatus::Starting,
+            Self::Stop => ServiceStatus::Stopping,
+            Self::Uninstall | Self::Delete => ServiceStatus::Unknown,
+        }
+    }
+
+    /// 是否属于需要轮询收敛的启停动作。
+    fn is_transition(self) -> bool {
+        matches!(self, Self::Start | Self::Stop)
     }
 }
 
@@ -687,7 +790,7 @@ impl NacosPanel {
             .child(
                 div()
                     .w(px(110.))
-                    .child(Tag::secondary().small().child(div().child(instance.version.clone()))),
+                    .child(instance.version.clone()),
             )
             .child(
                 div()
@@ -832,9 +935,51 @@ fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or_default().trim().to_string()
 }
 
-/// 终态：服务已运行或已停止；过渡态与未知态继续轮询。
-fn is_terminal(status: ServiceStatus) -> bool {
-    matches!(status, ServiceStatus::Running | ServiceStatus::Stopped)
+/// 动作的目标终态：启动只认 Running，关闭只认 Stopped。
+/// 不能统一按「Running/Stopped 即终态」判断，否则 `--no-wait` 后首轮查询
+/// 读到旧状态时会被误判成「启动失败」或「关闭超时」。
+fn is_success_terminal(action: InstanceAction, status: ServiceStatus) -> bool {
+    match action {
+        InstanceAction::Start => status == ServiceStatus::Running,
+        InstanceAction::Stop => status == ServiceStatus::Stopped,
+        InstanceAction::Uninstall | InstanceAction::Delete => false,
+    }
+}
+
+/// 过渡态与未知态：继续轮询，不按终态定性。
+fn is_non_terminal(status: ServiceStatus) -> bool {
+    matches!(
+        status,
+        ServiceStatus::Starting | ServiceStatus::Stopping | ServiceStatus::Unknown
+    )
+}
+
+/// 是否继续轮询：到达目标终态或超过总时间预算即结束；
+/// 宽限期内即使仍是旧终态也继续等 SCM 完成迁移。
+fn should_continue_polling(
+    action: InstanceAction,
+    status: ServiceStatus,
+    elapsed: Duration,
+    deadline: Duration,
+) -> bool {
+    if is_success_terminal(action, status) || elapsed >= deadline {
+        return false;
+    }
+    is_non_terminal(status) || elapsed < GRACE_PERIOD
+}
+
+/// 轮询期间展示给用户的行状态：宽限期内旧终态仍显示本动作的过渡态，
+/// 避免启动/关闭按钮提前恢复可点；确认失败或超过宽限期后如实展示。
+fn display_status_during_action(
+    action: InstanceAction,
+    status: ServiceStatus,
+    elapsed: Duration,
+) -> ServiceStatus {
+    if elapsed < GRACE_PERIOD && !is_success_terminal(action, status) && !is_non_terminal(status) {
+        action.transitional_status()
+    } else {
+        status
+    }
 }
 
 /// 启动按钮禁用：本行进行中，或服务已运行 / 处于启停过渡态。
@@ -912,11 +1057,105 @@ mod tests {
     }
 
     #[test]
-    fn terminal_state_recognized_only_for_running_or_stopped() {
-        assert!(is_terminal(ServiceStatus::Running));
-        assert!(is_terminal(ServiceStatus::Stopped));
-        assert!(!is_terminal(ServiceStatus::Starting));
-        assert!(!is_terminal(ServiceStatus::Stopping));
-        assert!(!is_terminal(ServiceStatus::Unknown));
+    fn success_terminal_is_action_specific() {
+        assert!(is_success_terminal(InstanceAction::Start, ServiceStatus::Running));
+        assert!(!is_success_terminal(InstanceAction::Start, ServiceStatus::Stopped));
+        assert!(is_success_terminal(InstanceAction::Stop, ServiceStatus::Stopped));
+        assert!(!is_success_terminal(InstanceAction::Stop, ServiceStatus::Running));
+        for status in [ServiceStatus::Unknown, ServiceStatus::Starting, ServiceStatus::Stopping] {
+            assert!(!is_success_terminal(InstanceAction::Start, status));
+            assert!(!is_success_terminal(InstanceAction::Stop, status));
+        }
+        assert!(!is_non_terminal(ServiceStatus::Running));
+        assert!(!is_non_terminal(ServiceStatus::Stopped));
+        assert!(is_non_terminal(ServiceStatus::Starting));
+        assert!(is_non_terminal(ServiceStatus::Stopping));
+        assert!(is_non_terminal(ServiceStatus::Unknown));
+    }
+
+    #[test]
+    fn stale_terminal_state_ignored_during_grace_then_converges() {
+        let early = Duration::from_secs(2);
+        let late = GRACE_PERIOD + Duration::from_secs(1);
+
+        // WinSW --no-wait 启动后首轮仍报 Stopped：宽限期内继续轮询并显示「启动中」。
+        assert!(should_continue_polling(
+            InstanceAction::Start,
+            ServiceStatus::Stopped,
+            early,
+            POLL_TIMEOUT
+        ));
+        assert_eq!(
+            display_status_during_action(InstanceAction::Start, ServiceStatus::Stopped, early),
+            ServiceStatus::Starting
+        );
+        // 宽限期后仍 Stopped 才判启动失败。
+        assert!(!should_continue_polling(
+            InstanceAction::Start,
+            ServiceStatus::Stopped,
+            late,
+            POLL_TIMEOUT
+        ));
+        assert_eq!(
+            display_status_during_action(InstanceAction::Start, ServiceStatus::Stopped, late),
+            ServiceStatus::Stopped
+        );
+
+        // WinSW --no-wait 关闭后首轮仍报 Running：宽限期内继续轮询并显示「关闭中」。
+        assert!(should_continue_polling(
+            InstanceAction::Stop,
+            ServiceStatus::Running,
+            early,
+            POLL_TIMEOUT
+        ));
+        assert_eq!(
+            display_status_during_action(InstanceAction::Stop, ServiceStatus::Running, early),
+            ServiceStatus::Stopping
+        );
+        // 宽限期后仍 Running 才判关闭未完成。
+        assert!(!should_continue_polling(
+            InstanceAction::Stop,
+            ServiceStatus::Running,
+            late,
+            POLL_TIMEOUT
+        ));
+        assert_eq!(
+            display_status_during_action(InstanceAction::Stop, ServiceStatus::Running, late),
+            ServiceStatus::Running
+        );
+    }
+
+    #[test]
+    fn target_terminal_and_timeout_end_polling() {
+        for (action, target) in [
+            (InstanceAction::Start, ServiceStatus::Running),
+            (InstanceAction::Stop, ServiceStatus::Stopped),
+        ] {
+            assert!(!should_continue_polling(
+                action,
+                target,
+                Duration::from_secs(1),
+                POLL_TIMEOUT
+            ));
+            assert_eq!(
+                display_status_during_action(action, target, Duration::from_secs(1)),
+                target
+            );
+            for transient in [
+                ServiceStatus::Starting,
+                ServiceStatus::Stopping,
+                ServiceStatus::Unknown,
+            ] {
+                assert!(should_continue_polling(
+                    action,
+                    transient,
+                    GRACE_PERIOD + Duration::from_secs(1),
+                    POLL_TIMEOUT
+                ));
+                assert!(!should_continue_polling(action, transient, POLL_TIMEOUT, POLL_TIMEOUT));
+            }
+        }
+        assert!(GRACE_PERIOD < POLL_TIMEOUT);
+        assert!(POLL_INTERVAL < GRACE_PERIOD);
     }
 }

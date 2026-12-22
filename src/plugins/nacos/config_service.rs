@@ -76,9 +76,9 @@ impl NacosConfig {
         &self.service
     }
 
-    /// 部署根目录。
-    pub fn deploy_root(&self) -> &str {
-        &self.service.deploy_root
+    /// 存储目录（服务实际部署在其 `apps` 子目录下）。
+    pub fn storage_dir(&self) -> &str {
+        &self.service.storage_dir
     }
 
     /// WinSW.exe 路径。
@@ -91,7 +91,7 @@ impl NacosConfig {
         &self.service.java_home
     }
 
-    /// 部署根目录的 PathBuf 形态。
+    /// 服务部署目录（`<存储目录>/apps`）的 PathBuf 形态。
     pub fn deploy_root_path(&self) -> PathBuf {
         self.service.deploy_root_path()
     }
