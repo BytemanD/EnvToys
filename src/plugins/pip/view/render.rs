@@ -205,17 +205,8 @@ impl PipPanel {
                     .when(self.upgrading.is_some(), |this| {
                         this.child(Spinner::new().xsmall())
                     })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let Some(idx) = this.selected_package else {
-                            return;
-                        };
-                        let Some(pkg) = this.packages.get(idx).cloned() else {
-                            return;
-                        };
-                        let Some(env) = this.current_env().cloned() else {
-                            return;
-                        };
-                        this.upgrade_package(&env.python_path, &env.manager, &pkg, cx);
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_upgrade_dialog(window, cx);
                     })),
             )
             .child(
@@ -226,12 +217,17 @@ impl PipPanel {
                     .when(self.installing.is_some(), |this| {
                         this.child(Spinner::new().xsmall())
                     })
-                    .on_click(cx.listener(|this, _, _, cx| this.uninstall_package(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_uninstall_dialog(window, cx);
+                    })),
             )
     }
 
     /// 包列表表格：使用 DataTable 渲染，查询过滤由 delegate 的行数据决定。
-    fn render_package_table(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_package_table(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self.package_query(cx);
+        let filtered_empty =
+            !query.is_empty() && self.filtered_package_indices(cx).is_empty();
         let mut pane = v_flex()
             .flex_1()
             .min_h_0()
@@ -251,6 +247,12 @@ impl PipPanel {
             pane = pane.child(
                 EmptyState::new("该环境没有已安装的包")
                     .description("点击「安装」添加包，或切换其他环境")
+                    .compact(),
+            );
+        } else if filtered_empty {
+            pane = pane.child(
+                EmptyState::new("没有匹配的已安装包")
+                    .description(format!("未找到包含「{}」的包，调整关键字后重试", query.trim()))
                     .compact(),
             );
         }

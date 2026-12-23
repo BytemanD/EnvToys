@@ -4,15 +4,17 @@
 //! 按钮点击时再 `update` 回调到 `PipPanel` 的方法。
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable, Sizable,
+    ActiveTheme as _, Disableable, Sizable, StyledExt as _,
     button::{Button, ButtonVariants},
     h_flex,
+    menu::{DropdownMenu, PopupMenuItem},
     spinner::Spinner,
     table::{Column, TableDelegate, TableState},
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, WeakEntity, Window, div, px};
 
+use crate::components::design::{SPACE_1, StatusBadge, TEXT_SM, TEXT_XS};
 use crate::plugins::pip::models::PackageRow;
 use crate::plugins::pip::view::PipPanel;
 
@@ -37,7 +39,7 @@ impl TableDelegate for PackageTableDelegate {
         let Some(panel_entity) = self.panel.upgrade() else {
             return 0;
         };
-        panel_entity.read_with(cx, |panel, _| panel.packages.len())
+        panel_entity.read_with(cx, |panel, app| panel.filtered_package_indices(app).len())
     }
 
     fn column(&self, col_ix: usize, _cx: &App) -> Column {
@@ -46,9 +48,9 @@ impl TableDelegate for PackageTableDelegate {
             1 => Column::new("version", "版本").width(px(90.)),
             2 => Column::new("latest", "最新版本").width(px(100.)),
             3 => Column::new("location", "位置").width(px(200.)),
-            4 => Column::new("status", "状态").width(px(80.)),
+            4 => Column::new("status", "状态").width(px(96.)),
             _ => Column::new("actions", "操作")
-                .width(px(130.))
+                .width(px(110.))
                 .selectable(false)
                 .resizable(false)
                 .movable(false),
@@ -67,7 +69,10 @@ impl TableDelegate for PackageTableDelegate {
         };
         panel_entity.read_with(cx, |panel, app| {
             let theme = app.theme();
-            let Some(pkg) = panel.packages.get(row_ix) else {
+            let Some(pkg_ix) = panel.filtered_package_indices(app).get(row_ix).copied() else {
+                return div().into_any_element();
+            };
+            let Some(pkg) = panel.packages.get(pkg_ix) else {
                 return div().into_any_element();
             };
             let upgradable = pkg.upgradable();
@@ -97,68 +102,76 @@ impl TableDelegate for PackageTableDelegate {
 
             match col_ix {
                 0 => div()
-                    .text_sm()
+                    .text_size(px(TEXT_SM))
+                    .font_medium()
                     .child(pkg.name.clone())
                     .into_any_element(),
                 1 => div()
-                    .text_xs()
+                    .text_size(px(TEXT_SM))
                     .text_color(theme.muted_foreground)
                     .child(pkg.version.clone())
                     .into_any_element(),
-                2 => div().text_xs().child(latest).into_any_element(),
+                2 => div()
+                    .text_size(px(TEXT_SM))
+                    .child(latest)
+                    .into_any_element(),
                 3 => div()
                     .flex_1()
-                    .text_xs()
+                    .text_size(px(TEXT_XS))
                     .text_color(theme.muted_foreground)
                     .child(location)
                     .into_any_element(),
                 4 => {
                     let cell = match row_status {
-                        Some(text) => div()
-                            .text_xs()
-                            .text_color(theme.accent)
-                            .child(text)
-                            .into_any_element(),
+                        Some(text) => {
+                            StatusBadge::new(text, theme.accent).into_any_element()
+                        }
                         None => render_pkg_status(pkg, panel.outdated_busy, theme),
                     };
                     div().child(cell).into_any_element()
                 }
                 _ => {
                     let weak_upgrade = weak.clone();
-                    let weak_detail = weak.clone();
+                    let weak_more = weak.clone();
                     h_flex()
                         .flex()
                         .items_center()
-                        .gap_1()
+                        .gap(px(SPACE_1))
                         .child(
                             Button::new(("row-upgrade", row_ix))
-                                .ghost()
+                                .outline()
                                 .xsmall()
                                 .label(if upgrading_row { "升级中" } else { "升级" })
                                 .disabled(!upgradable || row_busy)
-                                .when(row_busy, |this| {
+                                .when(upgrading_row, |this| {
                                     this.child(Spinner::new().small().color(theme.accent))
                                 })
-                                .on_click(move |_event, _window, cx| {
+                                .on_click(move |_event, window, cx| {
                                     if let Some(panel) = weak_upgrade.upgrade() {
                                         let _ = panel.update(cx, |panel, cx| {
-                                            panel.upgrade_package_at(row_ix, cx);
+                                            panel.open_upgrade_dialog_at(window, pkg_ix, cx);
                                         });
                                     }
                                 }),
                         )
                         .child(
-                            Button::new(("row-detail", row_ix))
+                            Button::new(("row-more", row_ix))
                                 .ghost()
                                 .xsmall()
-                                .label("详情")
-                                .disabled(row_busy)
-                                .on_click(move |_event, window, cx| {
-                                    if let Some(panel) = weak_detail.upgrade() {
-                                        let _ = panel.update(cx, |panel, cx| {
-                                            panel.open_detail_at(window, row_ix, cx);
-                                        });
-                                    }
+                                .label("⋯")
+                                .dropdown_menu(move |menu, _window, _cx| {
+                                    let weak_detail = weak_more.clone();
+                                    menu.min_w(px(120.)).item(
+                                        PopupMenuItem::new("详情")
+                                            .disabled(row_busy)
+                                            .on_click(move |_event, window, cx| {
+                                                if let Some(panel) = weak_detail.upgrade() {
+                                                    let _ = panel.update(cx, |panel, cx| {
+                                                        panel.open_detail_at(window, pkg_ix, cx);
+                                                    });
+                                                }
+                                            }),
+                                    )
                                 }),
                         )
                         .into_any_element()
@@ -169,29 +182,19 @@ impl TableDelegate for PackageTableDelegate {
 }
 
 /// 渲染包状态单元格（可升级 / 核对中 / 最新）。
-fn render_pkg_status(pkg: &PackageRow, outdated_busy: bool, theme: &gpui_kit::component::theme::Theme) -> AnyElement {
-    let upgradable = pkg.upgradable();
-    if upgradable {
-        h_flex()
-            .items_center()
-            .gap_1()
-            .text_xs()
-            .text_color(theme.warning)
-            .child(div().w_2().h_2().rounded_full().bg(theme.warning))
-            .child("可升级")
-            .into_any_element()
+fn render_pkg_status(
+    pkg: &PackageRow,
+    outdated_busy: bool,
+    theme: &gpui_kit::component::theme::Theme,
+) -> AnyElement {
+    if pkg.upgradable() {
+        StatusBadge::new("可升级", theme.warning).into_any_element()
     } else if pkg.latest_version.is_none() && outdated_busy {
-        div()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child("核对中…")
+        StatusBadge::new("核对中", theme.accent)
+            .spinner(true)
             .into_any_element()
     } else {
-        div()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child("最新")
-            .into_any_element()
+        StatusBadge::new("最新", theme.muted_foreground).into_any_element()
     }
 }
 

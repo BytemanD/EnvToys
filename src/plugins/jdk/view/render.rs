@@ -1,10 +1,13 @@
 //! JDK 视图渲染：页头、安装卡片、在线目录、已安装列表与状态栏。
 
-use gpui_kit::component::{Sizable, StyledExt as _, button::ButtonCustomVariant};
+use gpui_kit::component::{
+    Sizable, StyledExt as _,
+    menu::{DropdownMenu, PopupMenuItem},
+};
 
 use crate::components::design::{
-    EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BASE, TEXT_LG,
-    TEXT_SM, TEXT_XS,
+    EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, StatusBadge, TEXT_BASE,
+    TEXT_LG, TEXT_SM, TEXT_XS,
 };
 use crate::components::{SectionCard, icons};
 
@@ -337,7 +340,7 @@ impl JdkPanel {
                     .child(div().w(px(210.)).child("版本"))
                     .child(div().w(px(90.)).child("来源"))
                     .child(div().flex_1().child("JAVA_HOME"))
-                    .child(div().w(px(160.)).child("操作")),
+                    .child(div().w(px(140.)).child("操作")),
             )
             .child(
                 div()
@@ -389,14 +392,9 @@ impl JdkPanel {
                             .child(install.display_name()),
                     )
                     .child(div().w(px(90.)).child(if install.managed {
-                        Tag::custom(
-                            cx.theme().accent.opacity(0.12),
-                            cx.theme().accent,
-                            cx.theme().accent,
-                        )
-                        .child(div().child(install.vendor.clone()))
+                        StatusBadge::new(install.vendor.clone(), cx.theme().accent)
                     } else {
-                        Tag::secondary().child(div().child(install.vendor.clone()))
+                        StatusBadge::new(install.vendor.clone(), cx.theme().muted_foreground)
                     }))
                     .child(
                         div()
@@ -405,26 +403,19 @@ impl JdkPanel {
                             .text_color(cx.theme().muted_foreground)
                             .child(install.java_home.clone()),
                     )
-                    .child(
-                        div()
-                            .w(px(160.))
-                            .flex()
+                    .child({
+                        let weak_uninstall = cx.weak_entity();
+                        h_flex()
+                            .w(px(140.))
                             .items_center()
                             .gap(px(SPACE_1))
                             .when(install.is_default, |this| {
-                                this.child(
-                                    Tag::custom(
-                                        cx.theme().success.opacity(0.12),
-                                        cx.theme().success,
-                                        cx.theme().success,
-                                    )
-                                    .child(div().child("默认")),
-                                )
+                                this.child(StatusBadge::new("默认", cx.theme().success))
                             })
                             .when(!install.is_default, |this| {
                                 this.child(
                                     Button::new(("jdk-set-default", idx))
-                                        .ghost()
+                                        .outline()
                                         .xsmall()
                                         .label("设为默认")
                                         .disabled(busy || install.is_default)
@@ -433,24 +424,29 @@ impl JdkPanel {
                                         })),
                                 )
                             })
-                            .child(div().flex_1())
                             .child(
-                                Button::new(("jdk-uninstall", idx))
+                                Button::new(("jdk-more", idx))
+                                    .ghost()
                                     .xsmall()
-                                    .custom(
-                                        ButtonCustomVariant::new(cx)
-                                            .foreground(cx.theme().danger)
-                                            .hover_foreground(cx.theme().danger)
-                                            .hover(cx.theme().danger.opacity(0.12))
-                                            .active(cx.theme().danger.opacity(0.18)),
-                                    )
-                                    .label("卸载")
-                                    .disabled(busy)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.uninstall(&id_uninstall, cx)
-                                    })),
-                            ),
-                    )
+                                    .label("⋯")
+                                    .dropdown_menu(move |menu, _window, _cx| {
+                                        let weak_uninstall = weak_uninstall.clone();
+                                        let id_uninstall = id_uninstall.clone();
+                                        menu.min_w(px(120.)).item(
+                                            PopupMenuItem::new("卸载")
+                                                .danger()
+                                                .disabled(busy)
+                                                .on_click(move |_event, _window, cx| {
+                                                    if let Some(panel) = weak_uninstall.upgrade() {
+                                                        let _ = panel.update(cx, |panel, cx| {
+                                                            panel.uninstall(&id_uninstall, cx);
+                                                        });
+                                                    }
+                                                }),
+                                        )
+                                    }),
+                            )
+                    })
                     .into_any_element()
             })
             .collect()

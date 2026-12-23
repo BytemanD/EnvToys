@@ -24,7 +24,7 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Entity, SharedString, Subscription, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Window, div, px};
 
 use crate::components::icons;
 use crate::plugins::pip::cache_service::UvCacheService;
@@ -123,8 +123,10 @@ impl PipPanel {
 
         let query_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索已安装包…"));
         let query_events =
-            cx.subscribe_in(&query_input, window, |_this, _input, event, _window, cx| {
+            cx.subscribe_in(&query_input, window, |this, _input, event, _window, cx| {
                 if let InputEvent::Change = event {
+                    this.selected_package = None;
+                    let _ = this.table_state.update(cx, |table, cx| table.refresh(cx));
                     cx.notify();
                 }
             });
@@ -144,7 +146,10 @@ impl PipPanel {
             window,
             |this, _table, event: &TableEvent, _window, cx| {
                 match event {
-                    TableEvent::SelectRow(ix) => this.selected_package = Some(*ix),
+                    TableEvent::SelectRow(ix) => {
+                        // 行号来自过滤后的可见列表，需要映射回真实包索引。
+                        this.selected_package = this.filtered_package_indices(cx).get(*ix).copied();
+                    }
                     TableEvent::ClearSelection => this.selected_package = None,
                     _ => {}
                 }
@@ -192,6 +197,22 @@ impl PipPanel {
 
     fn current_env(&self) -> Option<&PythonEnvironment> {
         self.selected_env.and_then(|idx| self.envs.get(idx))
+    }
+
+    /// 当前搜索关键字（已去除首尾空白并转小写）。
+    pub(super) fn package_query(&self, cx: &App) -> String {
+        self.query_input.read(cx).value().trim().to_lowercase()
+    }
+
+    /// 按搜索关键字过滤后的包索引列表，供表格代理映射可见行。
+    pub(super) fn filtered_package_indices(&self, cx: &App) -> Vec<usize> {
+        let query = self.package_query(cx);
+        self.packages
+            .iter()
+            .enumerate()
+            .filter(|(_, pkg)| query.is_empty() || pkg.name.to_lowercase().contains(&query))
+            .map(|(idx, _)| idx)
+            .collect()
     }
 
     fn set_status(&mut self, text: impl Into<String>, tone: StatusTone) {
@@ -583,19 +604,6 @@ impl PipPanel {
         .detach();
     }
 
-    /// 按索引升级包：供 DataTable 行按钮回调。
-    pub(super) fn upgrade_package_at(&mut self, idx: usize, cx: &mut Context<Self>) {
-        let Some(env) = self.current_env().cloned() else {
-            self.set_status("请先选择环境", StatusTone::Info);
-            cx.notify();
-            return;
-        };
-        let Some(pkg) = self.packages.get(idx).cloned() else {
-            return;
-        };
-        self.upgrade_package(&env.python_path, &env.manager, &pkg, cx);
-    }
-
     /// 按索引打开包详情：供 DataTable 行按钮回调。
     pub(super) fn open_detail_at(
         &mut self,
@@ -614,40 +622,31 @@ impl PipPanel {
         self.open_detail_dialog(window, cx, env, row);
     }
 
-    /// 卸载当前选中的包。
-    fn uninstall_package(&mut self, cx: &mut Context<Self>) {
-        let Some(pkg) = self
-            .selected_package
-            .and_then(|idx| self.packages.get(idx))
-            .cloned()
-        else {
-            self.set_status("请先选择要卸载的包", StatusTone::Info);
-            cx.notify();
-            return;
-        };
-        let Some(env) = self.current_env().cloned() else {
-            self.set_status("请先选择环境", StatusTone::Info);
-            cx.notify();
-            return;
-        };
+    /// 执行卸载（由确认弹窗调用）：解绑指定环境中的指定包。
+    pub(super) fn uninstall_package_confirm(
+        &mut self,
+        env: PythonEnvironment,
+        pkg_name: String,
+        cx: &mut Context<Self>,
+    ) {
         if self.installing.is_some() {
             return;
         }
-        let pkg_name = pkg.name.clone();
         self.installing = Some(pkg_name.clone());
         self.set_status(format!("正在卸载 {pkg_name}…"), StatusTone::Working);
         cx.notify();
 
         let service = self.package_service.clone();
+        let pkg_label = pkg_name.clone();
         cx.spawn(async move |this, cx| {
             let output = cx
                 .background_executor()
-                .spawn(async move { service.uninstall(&env.python_path, &pkg.name, &env.manager) })
+                .spawn(async move { service.uninstall(&env.python_path, &pkg_name, &env.manager) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.installing = None;
                 if output.success() {
-                    this.set_status(format!("已卸载：{pkg_name}"), StatusTone::Info);
+                    this.set_status(format!("已卸载：{pkg_label}"), StatusTone::Info);
                     this.load_packages(cx);
                 } else {
                     this.set_status(
@@ -730,5 +729,6 @@ fn display_impl(raw: &str) -> String {
 
 mod dialogs;
 mod install_dialog;
+mod confirm_dialogs;
 mod form;
 mod render;

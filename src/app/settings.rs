@@ -4,16 +4,19 @@
 //! 外观与通用配置落到 `PreferencesPanel`，模块显隐/置顶/排序落到工作台。
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable, Sizable,
+    ActiveTheme as _, Disableable, Sizable, StyledExt as _,
     button::{Button, ButtonVariants},
     h_flex,
     setting::{SettingField, SettingGroup, SettingItem, SettingPage, Settings},
-    tag::Tag,
     v_flex,
 };
 use gpui_kit::{App, Context, Entity, SharedString, WeakEntity, Window, div, px};
-use gpui_kit::{hsla, prelude::*};
+use gpui_kit::prelude::*;
 
+use crate::components::design::{
+    RADIUS_LG, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, StatusBadge, TEXT_BASE, TEXT_SM,
+    TEXT_XS, card_border, card_shadow,
+};
 use crate::{
     app::preferences::{PreferencesPanel, ServiceField, service_path_row},
     components::icons,
@@ -104,7 +107,6 @@ impl Render for SettingsPanel {
             .into_iter()
             .enumerate()
             .map(|(idx, (meta, pref))| {
-                let built = meta.built;
                 let id = meta.id.to_string();
                 let visible = pref.visible;
                 let pinned = pref.pinned;
@@ -139,30 +141,38 @@ impl Render for SettingsPanel {
 
                     h_flex()
                         .items_center()
-                        .gap_2()
-                        .py_1p5()
+                        .gap(px(SPACE_2))
+                        .py(px(SPACE_1))
                         .child(
                             v_flex()
                                 .flex_1()
-                                .gap_0p5()
-                                .child(div().text_sm().child(meta_name.clone()))
+                                .gap(px(2.))
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(TEXT_BASE))
+                                        .font_medium()
+                                        .child(meta_name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(TEXT_XS))
                                         .text_color(cx.theme().muted_foreground)
                                         .child(meta_desc.clone()),
                                 ),
                         )
-                        .child(if built {
-                            Tag::custom(
-                                cx.theme().success,
-                                hsla(0.0, 0.0, 1.0, 1.0),
-                                cx.theme().success,
-                            )
-                            .child(div().child("已接通"))
-                        } else {
-                            Tag::secondary().child(div().child("占位"))
-                        })
+                        .child(
+                            Button::new(("module-visible", idx))
+                                .outline()
+                                .xsmall()
+                                .label(if visible { "显示" } else { "隐藏" })
+                                .on_click(move |_event, _window, cx| {
+                                    if let Some(wb) = w_visible.upgrade() {
+                                        wb.update(cx, |wb, cx| {
+                                            wb.toggle_module_visible(&id_visible, cx);
+                                        });
+                                    }
+                                }),
+                        )
                         .child(
                             Button::new(("module-up", idx))
                                 .ghost()
@@ -200,19 +210,6 @@ impl Render for SettingsPanel {
                                     if let Some(wb) = w_pinned.upgrade() {
                                         wb.update(cx, |wb, cx| {
                                             wb.toggle_module_pinned(&id_pinned, cx);
-                                        });
-                                    }
-                                }),
-                        )
-                        .child(
-                            Button::new(("module-visible", idx))
-                                .outline()
-                                .xsmall()
-                                .label(if visible { "显示" } else { "隐藏" })
-                                .on_click(move |_event, _window, cx| {
-                                    if let Some(wb) = w_visible.upgrade() {
-                                        wb.update(cx, |wb, cx| {
-                                            wb.toggle_module_visible(&id_visible, cx);
                                         });
                                     }
                                 }),
@@ -365,43 +362,44 @@ impl Render for SettingsPanel {
                             .items([SettingItem::render(move |_opts, _window, cx: &mut gpui::App| {
                                 let _ = (_opts, _window);
                                 v_flex()
-                                    .gap_4()
-                                    .px_4()
-                                    .py_6()
-                                    .rounded_xl()
+                                    .gap(px(SPACE_4))
+                                    .px(px(SPACE_4))
+                                    .py(px(SPACE_5))
+                                    .rounded(px(RADIUS_LG))
                                     .border_1()
-                                    .border_color(cx.theme().border)
+                                    .border_color(card_border(cx))
                                     .bg(cx.theme().group_box)
+                                    .shadow(card_shadow(cx))
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap_3()
-                                            .child(icons::app_logo(cx, 216.))
+                                            .gap(px(SPACE_3))
+                                            .child(icons::app_logo(cx, 180.))
                                             .child(
-                                                div()
-                                                    .text_sm()
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+                                                StatusBadge::new(
+                                                    concat!("v", env!("CARGO_PKG_VERSION")),
+                                                    cx.theme().accent,
+                                                )
+                                                .into_any_element(),
                                             ),
                                     )
                                     .child(
                                         div()
-                                            .text_sm()
+                                            .text_size(px(TEXT_SM))
                                             .text_color(cx.theme().muted_foreground)
                                             .child("桌面开发者基础设施管理器，基于 Rust 和 GPUI Kit 构建"),
                                     )
-                                    .child(div().h(px(1.)))
+                                    .child(div().h(px(1.)).bg(cx.theme().border))
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap_2()
-                                            .text_sm()
+                                            .gap(px(SPACE_2))
+                                            .text_size(px(TEXT_SM))
                                             .child(icons::icon_github().large())
                                             .child(
                                                 div()
-                                                    // .text_xs()
                                                     .text_color(cx.theme().muted_foreground)
                                                     .child("github.com/byteman/EnvToys"),
                                             ),
@@ -410,17 +408,16 @@ impl Render for SettingsPanel {
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap_2()
-                                            .text_sm()
+                                            .gap(px(SPACE_2))
                                             .child(
                                                 div()
-                                                    .text_xs()
+                                                    .text_size(px(TEXT_XS))
                                                     .text_color(cx.theme().muted_foreground)
                                                     .child("© 2026"),
                                             )
                                             .child(
                                                 div()
-                                                    .text_xs()
+                                                    .text_size(px(TEXT_XS))
                                                     .text_color(cx.theme().muted_foreground)
                                                     .child("EnvToys. All rights reserved."),
                                             ),

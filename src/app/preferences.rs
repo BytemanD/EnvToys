@@ -2,14 +2,15 @@
 
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::component::{
-    ActiveTheme as _,
+    ActiveTheme as _, Sizable,
     button::Button,
     h_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, SharedString, WeakEntity, Window, div};
+use gpui_kit::{AnyElement, App, Context, SharedString, WeakEntity, Window, div, px};
 
 use crate::app::apply_neutral_palette;
+use crate::components::design::{SPACE_2, TEXT_XS};
 use crate::core::paths::AppPaths;
 use crate::core::preferences::{
     PreferencesStore, PrefThemeMode, accent_palette, apply_accent,
@@ -157,18 +158,19 @@ pub(crate) fn service_path_row(
     cx: &mut App,
 ) -> AnyElement {
     h_flex()
-        .gap_2()
+        .gap(px(SPACE_2))
         .items_center()
         .child(
             div()
                 .flex_1()
-                .text_xs()
+                .text_size(px(TEXT_XS))
                 .text_color(cx.theme().muted_foreground)
                 .child(placeholder_or(&value)),
         )
         .child(
             Button::new(id)
                 .outline()
+                .small()
                 .label(button_label)
                 .on_click(move |_event, _window, cx| {
                     if let Some(this) = weak.upgrade() {

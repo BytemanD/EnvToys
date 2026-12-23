@@ -13,7 +13,6 @@ use gpui_kit::component::{
     scroll::ScrollableElement,
     spinner::Spinner,
     status_bar::StatusBar,
-    tag::Tag,
     v_flex,
 };
 use gpui_kit::prelude::*;
