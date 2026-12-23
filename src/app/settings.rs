@@ -4,7 +4,7 @@
 //! 外观与通用配置落到 `PreferencesPanel`，模块显隐/置顶/排序落到工作台。
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable, IconName, Sizable,
+    ActiveTheme as _, Disableable, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
     setting::{SettingField, SettingGroup, SettingItem, SettingPage, Settings},
@@ -14,10 +14,13 @@ use gpui_kit::component::{
 use gpui_kit::{App, Context, Entity, SharedString, WeakEntity, Window, div, px};
 use gpui_kit::{hsla, prelude::*};
 
-use crate::{app::workbench::Workbench, core::preferences::{ACCENT_PALETTES, PrefThemeMode}};
 use crate::{
     app::preferences::{PreferencesPanel, ServiceField, service_path_row},
-    components::logo,
+    components::icons,
+};
+use crate::{
+    app::workbench::Workbench,
+    core::preferences::{ACCENT_PALETTES, PrefThemeMode},
 };
 
 /// 应用设置面板。
@@ -223,7 +226,7 @@ impl Render for SettingsPanel {
             .sidebar_width(px(160.))
             .page(
                 SettingPage::new("外观")
-                    .icon(IconName::Palette)
+                    .icon(icons::icon_appearance())
                     .description("主题模式与强调配色；偏好保存到本地数据库。")
                     .group(
                         SettingGroup::new()
@@ -249,13 +252,13 @@ impl Render for SettingsPanel {
             )
             .page(
                 SettingPage::new("模块管理")
-                    .icon(IconName::Building2)
+                    .icon(icons::icon_modules())
                     .description("控制侧栏模块的显隐、置顶与顺序；偏好保存到本地数据库。")
                     .group(SettingGroup::new().title("内置模块").items(module_rows)),
             )
             .page(
                 SettingPage::new("通用配置")
-                    .icon(IconName::Settings2)
+                    .icon(icons::icon_general())
                     .description(
                         "存储目录、服务封装工具与 JDK 等通用运行环境配置；保存到本地数据库。",
                     )
@@ -354,7 +357,7 @@ impl Render for SettingsPanel {
             )
             .page(
                 SettingPage::new("关于")
-                    .icon(IconName::Info)
+                    .icon(icons::icon_about())
                     .description("EnvToys 应用程序信息")
                     .group(
                         SettingGroup::new()
@@ -374,7 +377,7 @@ impl Render for SettingsPanel {
                                             .flex()
                                             .items_center()
                                             .gap_3()
-                                            .child(logo::app_logo(cx))
+                                            .child(icons::app_logo(cx))
                                             .child(
                                                 div()
                                                     .text_sm()
@@ -395,12 +398,7 @@ impl Render for SettingsPanel {
                                             .items_center()
                                             .gap_2()
                                             .text_sm()
-                                            .child(
-                                                div()
-                                                    // .text_xs()
-                                                    // .text_color(cx.theme().accent)
-                                                    .child(logo::img_github())
-                                            )
+                                            .child(icons::icon_github().large())
                                             .child(
                                                 div()
                                                     // .text_xs()

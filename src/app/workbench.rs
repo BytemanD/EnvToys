@@ -11,20 +11,19 @@ use gpui_kit::component::sidebar::{
     Sidebar, SidebarCollapsible, SidebarFooter, SidebarGroup, SidebarItem, SidebarMenu,
     SidebarMenuItem,
 };
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, Selectable, Sizable, h_flex, tag::Tag, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Selectable, Sizable, h_flex, tag::Tag, v_flex};
 use gpui_kit::{AnyElement, App, Context, Entity, Subscription, Window, div, px};
 use gpui_kit::prelude::*;
 // use rusqlite::types::Type::Text;
 
 use crate::app::preferences::PreferencesPanel;
+use crate::components::icons;
 use crate::app::settings::SettingsPanel;
 use crate::core::elevation::is_elevated;
 use crate::core::module_prefs::{ModulePref, ModulePrefStore, ModulePrefsState};
 use crate::core::paths::AppPaths;
 use crate::core::plugin::{
-    GROUP_MIDDLEWARE, GROUP_RUNTIME, GROUP_STORAGE, PluginIcon, PluginMeta,
+    GROUP_MIDDLEWARE, GROUP_RUNTIME, GROUP_STORAGE, PluginMeta,
 };
 use crate::plugins::jdk::view::JdkPanel;
 use crate::plugins::nacos::view::NacosPanel;
@@ -175,13 +174,6 @@ fn sync_module_prefs(store: &ModulePrefStore) -> ModulePrefsState {
     state
 }
 
-/// 按图标来源构建 Kit `Icon`：品牌 SVG 走裸字节数据，其余走内置 Lucide。
-fn plugin_icon(icon: PluginIcon) -> Icon {
-    match icon {
-        PluginIcon::Kit(name) => Icon::new(name),
-        PluginIcon::Brand(bytes) => Icon::default().data(bytes),
-    }
-}
 
 /// 按「置顶优先 → 排序值 → 注册表默认顺序」排列所有已登记模块。
 fn sorted_module_pairs(
@@ -300,7 +292,7 @@ impl Workbench {
                     let id = meta.id;
                     let mut item = SidebarMenuItem::new(meta.name)
                         .id(id)
-                        .icon(plugin_icon(meta.icon).size(px(15.)))
+                        .icon((meta.icon)())
                         .active(selected)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_plugin(id, cx)
@@ -318,22 +310,22 @@ impl Workbench {
         let elevated = is_elevated();
         let permission_tag = move |_window: &mut Window, _cx: &mut App| {
             let (icon, label) = if elevated {
-                (gpui_kit::assets::IconName::ShieldCheck, "管理员")
+                (icons::icon_admin(), "管理员")
             } else {
-                (gpui_kit::assets::IconName::ShieldOff, "普通用户")
+                (icons::icon_user(), "普通用户")
             };
             Tag::secondary().small().child(
                 h_flex()
                     .items_center()
                     .gap_1()
-                    .child(Icon::new(icon).size(px(12.)))
+                    .child(icon)
                     .child(div().child(label)),
             )
         };
 
         let settings_item = SidebarMenuItem::new("设置")
             .id("nav-settings")
-            .icon(Icon::new(gpui_kit::assets::IconName::Settings).size(px(15.)))
+            .icon(icons::icon_settings())
             .active(self.show_settings)
             .suffix(permission_tag)
             .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
@@ -389,11 +381,7 @@ impl Workbench {
             .justify_center()
             .gap_2()
             .p_4()
-            .child(
-                plugin_icon(meta.icon)
-                    .size(px(36.))
-                    .text_color(cx.theme().muted_foreground),
-            )
+            .child((meta.icon)().large())
             .child(div().text_lg().child(meta.name))
             .child(
                 div()

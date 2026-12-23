@@ -19,6 +19,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Subscription, Window, div, px};
 
+use crate::components::icons;
 use crate::core::elevation::is_elevated;
 use crate::plugins::nacos::config_service::NacosConfig;
 use crate::plugins::nacos::models::{ActionOutcome, InstanceAction, NacosInstance, ServiceStatus};
@@ -634,7 +635,7 @@ impl NacosPanel {
             .child(
                 Button::new("pick-zip")
                     .outline()
-                    .icon(gpui_kit::assets::IconName::Folder)
+                    .icon(icons::icon_folder())
                     .label(picked_label)
                     .on_click(cx.listener(|this, _, _, cx| this.pick_zip(cx))),
             )
@@ -652,7 +653,7 @@ impl NacosPanel {
             .child(
                 Button::new("refresh-nacos")
                     .ghost()
-                    .icon(gpui_kit::assets::IconName::RefreshCw)
+                    .icon(icons::icon_refresh())
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
             .into_any_element()

@@ -8,7 +8,6 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable, Sizable,
@@ -27,6 +26,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, SharedString, Subscription, Window, div, px};
 
+use crate::components::icons;
 use crate::plugins::pip::cache_service::UvCacheService;
 use crate::plugins::pip::config_service::{UV_MIRRORS, UvConfigService, UvIndexConfig};
 use crate::plugins::pip::detail::PackageDetailPanel;
@@ -1340,7 +1340,7 @@ impl PipPanel {
                     .child(
                         Button::new("refresh-envs")
                             .ghost()
-                            .icon(IconName::RefreshCw)
+                            .icon(icons::icon_refresh())
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_envs(cx))),
                     )
                     .child(

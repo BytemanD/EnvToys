@@ -1,0 +1,95 @@
+//! 应用图标统一入口：品牌 SVG 字节与内置 Lucide 图标均在此集中定义。
+//!
+//! 侧边导航、设置页、按钮与状态列统一调用这里的 `icon_*` 函数，不再在业务文件里
+//! 直接引用 `IconName` 或 `simpleicons_rs`，方便统一调整图标风格、配色与尺寸。
+
+use gpui_kit::App;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::prelude::*;
+use gpui_kit::px;
+use gpui_kit::*;
+
+use simpleicons_rs::{SIOPENJDK, SIGITHUB, SIMYSQL, SIPYTHON};
+
+const APP_LOGO: &[u8] = include_bytes!("../../logo/envtoys-horizontal.svg");
+const BRAND_GITHUB: &[u8] = SIGITHUB.svg.as_bytes();
+const BRAND_PYTHON: &[u8] = SIPYTHON.svg.as_bytes();
+const BRAND_OPENJDK: &[u8] = SIOPENJDK.svg.as_bytes();
+const BRAND_MYSQL: &[u8] = SIMYSQL.svg.as_bytes();
+
+pub fn app_logo(cx: &App) -> impl IntoElement {
+    Icon::default()
+        .data(APP_LOGO)
+        .text_color(cx.theme().primary)
+        .w(px(216.))
+        .h(px(76.8))
+}
+
+pub fn icon_github() -> Icon {
+    Icon::default().text_color(rgb(0x4493f8)).data(BRAND_GITHUB)
+}
+
+pub fn icon_python() -> Icon {
+    Icon::default().text_color(rgb(0x3776AB)).data(BRAND_PYTHON)
+}
+
+pub fn icon_openjdk() -> Icon {
+    Icon::default().data(BRAND_OPENJDK)
+}
+
+pub fn icon_nacos() -> Icon {
+    Icon::new(IconName::Server)
+}
+
+pub fn icon_mysql() -> Icon {
+    Icon::default().text_color(rgb(0x4479A1)).data(BRAND_MYSQL)
+}
+
+// 设置页分组图标
+pub fn icon_appearance() -> Icon {
+    Icon::new(IconName::Palette)
+}
+
+pub fn icon_modules() -> Icon {
+    Icon::new(IconName::Building2)
+}
+
+pub fn icon_general() -> Icon {
+    Icon::new(IconName::Settings2)
+}
+
+pub fn icon_about() -> Icon {
+    Icon::new(IconName::Info)
+}
+
+// 侧栏与权限标识
+pub fn icon_settings() -> Icon {
+    Icon::new(IconName::Settings).size(px(15.))
+}
+
+pub fn icon_admin() -> Icon {
+    Icon::new(IconName::ShieldCheck).size(px(12.))
+}
+
+pub fn icon_user() -> Icon {
+    Icon::new(IconName::ShieldOff).size(px(12.))
+}
+
+// 通用动作
+pub fn icon_refresh() -> Icon {
+    Icon::new(IconName::RefreshCw)
+}
+
+pub fn icon_folder() -> Icon {
+    Icon::new(IconName::Folder)
+}
+
+// 服务运行状态
+pub fn icon_running() -> Icon {
+    Icon::new(IconName::Play)
+}
+
+pub fn icon_stopped() -> Icon {
+    Icon::new(IconName::Square)
+}

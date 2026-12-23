@@ -3,9 +3,8 @@
 //! 通过 `WeakEntity<NacosPanel>` 回读面板的实例列表与动作状态，
 //! 按钮点击时再 `update` 回调到 `NacosPanel` 的方法。
 
-use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable, Icon, Sizable,
+    ActiveTheme as _, Disableable, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
     spinner::Spinner,
@@ -15,6 +14,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, WeakEntity, Window, div, px};
 
+use crate::components::icons;
 use crate::plugins::nacos::models::{InstanceAction, ServiceStatus};
 use crate::plugins::nacos::view::NacosPanel;
 
@@ -94,11 +94,11 @@ impl TableDelegate for NacosTableDelegate {
                     .into_any_element(),
                 2 => {
                     let tag = match instance.status {
-                        ServiceStatus::Running => Icon::new(IconName::Play)
+                        ServiceStatus::Running => icons::icon_running()
                             .text_color(theme.success)
                             .size(px(20.))
                             .into_any_element(),
-                        ServiceStatus::Stopped => Icon::new(IconName::Square)
+                        ServiceStatus::Stopped => icons::icon_stopped()
                             .text_color(theme.warning)
                             .size(px(20.))
                             .into_any_element(),
