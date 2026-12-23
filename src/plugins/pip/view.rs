@@ -20,7 +20,7 @@ use gpui_kit::component::{
     scroll::ScrollableElement,
     spinner::Spinner,
     status_bar::StatusBar,
-    table::{DataTable, TableState},
+    table::{DataTable, TableEvent, TableState},
     v_flex,
 };
 use gpui_kit::prelude::*;
@@ -62,6 +62,10 @@ pub struct PipPanel {
     selected_package: Option<usize>,
     /// 已安装包扫描进行中（阻塞性较强的第一步）。
     pub(super) busy: bool,
+    /// 列表加载期间又有新的加载请求（例如安装/卸载/切换环境），完成后补一次加载。
+    reload_pending: bool,
+    /// 目录选择器 / 导入流程进行中，仅用于防重入，不参与按钮禁用与加载图标。
+    importing: bool,
     /// 最新版本核对进行中（后台第二阶段，不阻塞已安装列表）。
     pub(super) outdated_busy: bool,
     /// 正在升级的包名，仅该行进入忙碌态；不阻塞整表。
@@ -95,6 +99,7 @@ pub struct PipPanel {
     info_error: Option<String>,
     /// 包列表表格状态（DataTable 管理行渲染、选中与滚动）。
     table_state: Entity<TableState<PackageTableDelegate>>,
+    _table_events: Subscription,
 }
 
 impl PipPanel {
@@ -134,6 +139,19 @@ impl PipPanel {
             .row_selectable(true)
         });
 
+        let table_events = cx.subscribe_in(
+            &table_state,
+            window,
+            |this, _table, event: &TableEvent, _window, cx| {
+                match event {
+                    TableEvent::SelectRow(ix) => this.selected_package = Some(*ix),
+                    TableEvent::ClearSelection => this.selected_package = None,
+                    _ => {}
+                }
+                cx.notify();
+            },
+        );
+
         let mut this = Self {
             env_service,
             package_service,
@@ -142,6 +160,8 @@ impl PipPanel {
             packages: Vec::new(),
             selected_package: None,
             busy: false,
+            reload_pending: false,
+            importing: false,
             outdated_busy: false,
             upgrading: None,
             installing: None,
@@ -164,6 +184,7 @@ impl PipPanel {
             info_uv: String::new(),
             info_error: None,
             table_state,
+            _table_events: table_events,
         };
         this.refresh_envs(cx);
         this
@@ -231,21 +252,39 @@ impl PipPanel {
 
     /// 通过目录选择器导入一个虚拟环境并持久化。
     fn import_environment(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.importing {
             return;
         }
-        self.busy = true;
-        self.set_status("正在选择要导入的目录…", StatusTone::Working);
+        self.importing = true;
+        self.set_status("请选择要导入的虚拟环境目录…", StatusTone::Info);
         cx.notify();
 
         let service = self.env_service.clone();
         cx.spawn(async move |this, cx| {
-            let picked = rfd::FileDialog::new().pick_folder();
-            let result = match picked {
-                Some(dir) => service.import_from_path(dir.to_string_lossy().trim()),
-                None => Err("已取消选择目录".to_string()),
+            // 目录选择器放在后台线程执行，避免阻塞 UI 线程。
+            let picked = cx
+                .background_executor()
+                .spawn(async move { rfd::FileDialog::new().pick_folder() })
+                .await;
+            let Some(dir) = picked else {
+                let _ = this.update(cx, |this, cx| {
+                    this.importing = false;
+                    this.set_status("已取消导入", StatusTone::Info);
+                    cx.notify();
+                });
+                return;
             };
             let _ = this.update(cx, |this, cx| {
+                this.set_status("正在导入环境…", StatusTone::Working);
+                cx.notify();
+            });
+            let path = dir.to_string_lossy().trim().to_string();
+            let result = cx
+                .background_executor()
+                .spawn(async move { service.import_from_path(&path) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.importing = false;
                 match result {
                     Ok(env) => {
                         let path = env.python_path.clone();
@@ -259,15 +298,16 @@ impl PipPanel {
                             .and_then(|idx| this.envs.get(idx))
                             .map(|env| env.name.clone())
                             .unwrap_or_default();
+                        this.packages.clear();
+                        this.selected_package = None;
                         this.set_status(format!("已导入环境：{name}"), StatusTone::Info);
                         this.load_packages(cx);
                     }
                     Err(err) => {
                         this.set_status(err, StatusTone::Error);
+                        cx.notify();
                     }
                 }
-                this.busy = false;
-                cx.notify();
             });
         })
         .detach();
@@ -304,7 +344,11 @@ impl PipPanel {
                 this.selected_package = None;
                 this.busy = false;
                 this.set_status(format!("已移除环境：{}", env.name), StatusTone::Info);
-                cx.notify();
+                if this.selected_env.is_some() {
+                    this.load_packages(cx);
+                } else {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -328,9 +372,11 @@ impl PipPanel {
             return;
         };
         if self.busy {
+            self.reload_pending = true;
             return;
         }
         self.busy = true;
+        self.reload_pending = false;
         self.set_status(
             format!("正在读取「{}」的已安装包…", env.name),
             StatusTone::Working,
@@ -349,7 +395,14 @@ impl PipPanel {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.current_env().map(|e| e.python_path.clone()) != Some(check_path.clone()) {
-                    return; // 环境已切换，丢弃过期结果
+                    // 环境已切换，丢弃过期结果并释放忙碌态，再为当前环境重新加载。
+                    this.busy = false;
+                    if this.current_env().is_some() {
+                        this.load_packages(cx);
+                    } else {
+                        cx.notify();
+                    }
+                    return;
                 }
                 match installed {
                     Ok(rows) => {
@@ -372,6 +425,10 @@ impl PipPanel {
                     table.refresh(cx);
                 });
                 cx.notify();
+                if this.reload_pending {
+                    this.reload_pending = false;
+                    this.load_packages(cx);
+                }
             });
         })
         .detach();
@@ -383,7 +440,7 @@ impl PipPanel {
             return;
         }
         self.outdated_busy = true;
-        self.set_status("正在核对最新版本…", StatusTone::Working);
+        self.set_status("正在核对最新版本…", StatusTone::Info);
         cx.notify();
 
         let service = self.package_service.clone();
@@ -426,222 +483,10 @@ impl PipPanel {
         .detach();
     }
 
-    /// 安装弹窗：重置表单后打开。
-    fn open_install_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = self
-            .install_pkg_input
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.versions.clear();
-        self.version_error = None;
-        self.selected_version = None;
-        self.version_busy = false;
-
-        let weak = cx.weak_entity();
-        let pkg_input = self.install_pkg_input.clone();
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let weak_c = weak.clone();
-            let pkg_c = pkg_input.clone();
-            let pkg_f = pkg_c.clone();
-            let weak_f = weak.clone();
-            dialog
-                .title("安装包")
-                .width(px(460.))
-                .content(move |body, window, cx| {
-                    let pkg_input = pkg_c.clone();
-                    let snapshot = weak_c.upgrade().map(|entity| entity.read(cx));
-                    let versions = snapshot
-                        .as_ref()
-                        .map(|s| s.versions.clone())
-                        .unwrap_or_default();
-                    let version_busy = snapshot.as_ref().map(|s| s.version_busy).unwrap_or(false);
-                    let version_error = snapshot.as_ref().and_then(|s| s.version_error.clone());
-                    let selected = snapshot.as_ref().and_then(|s| s.selected_version.clone());
-                    let name_empty = pkg_input.read(cx).value().trim().is_empty();
-
-                    let mut content = body.gap_3().child(config_field("包名".into(), &pkg_input));
-
-                    // 版本查询动作行：查询按钮 + 加载态。
-                    let query_weak = weak_c.clone();
-                    content = content.child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Button::new("query-versions")
-                                    .ghost()
-                                    // .xsmall()
-                                    .label(if version_busy {
-                                        "查询中…"
-                                    } else {
-                                        "查询可用版本"
-                                    })
-                                    .disabled(name_empty || version_busy)
-                                    .on_click(move |_event, window, cx| {
-                                        if let Some(this) = query_weak.upgrade() {
-                                            this.update(cx, |this, cx| {
-                                                this.query_install_versions(window, cx);
-                                            });
-                                        }
-                                    }),
-                            )
-                            .when(version_busy, |this| this.child(Spinner::new().xsmall())),
-                    );
-
-                    if let Some(err) = version_error {
-                        content = content.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().danger)
-                                .child(format!("版本查询不可用：{err}，仍可按包名直接安装")),
-                        );
-                    } else if version_busy {
-                        content = content.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("正在查询版本…"),
-                        );
-                    } else if !versions.is_empty() {
-                        let rows: Vec<AnyElement> = versions
-                            .iter()
-                            .cloned()
-                            .enumerate()
-                            .map(|(idx, version)| {
-                                let row_weak = weak_c.clone();
-                                let selected_row = selected.as_deref() == Some(version.as_str());
-                                let label = version.clone();
-                                h_flex()
-                                    .id(("version-row", idx))
-                                    .px_2()
-                                    .py_1p5()
-                                    .rounded_md()
-                                    .when(selected_row, |this| {
-                                        this.bg(cx.theme().accent.opacity(0.12))
-                                    })
-                                    .on_click(move |_event, window, cx| {
-                                        if let Some(this) = row_weak.upgrade() {
-                                            this.update(cx, |this, cx| {
-                                                this.select_version(label.clone(), cx);
-                                            });
-                                        }
-                                        let _ = window;
-                                    })
-                                    .child(div().text_xs().child(version))
-                                    .into_any_element()
-                            })
-                            .collect();
-                        content = content.child(
-                            v_flex()
-                                .gap_0p5()
-                                .h(px(160.))
-                                .overflow_y_scrollbar()
-                                .children(rows),
-                        );
-                    }
-
-                    let _ = window;
-                    content
-                })
-                .footer({
-                    let snapshot = weak_f.upgrade().map(|entity| entity.read(cx));
-                    let busy = snapshot
-                        .as_ref()
-                        .map(|s| s.busy || s.installing.is_some())
-                        .unwrap_or(false);
-                    let name_empty = pkg_f.read(cx).value().trim().is_empty();
-                    DialogFooter::new()
-                        .child(DialogClose::new().trigger(|b| b.outline().label("取消")))
-                        .child(
-                            DialogAction::new().child(
-                                Button::new("install-confirm")
-                                    .primary()
-                                    .label("安装")
-                                    .disabled(name_empty || busy)
-                                    .on_click(move |_event, window, cx| {
-                                        if let Some(this) = weak_f.upgrade() {
-                                            this.update(cx, |this, cx| {
-                                                this.confirm_install_dialog(window, cx);
-                                            });
-                                        }
-                                        window.close_dialog(cx);
-                                    }),
-                            ),
-                        )
-                })
-        });
-    }
-
-    /// 后台按已配置的 uv 源查询包可用版本，结果回填弹窗。
-    fn query_install_versions(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.install_pkg_input.read(cx).value().trim().to_string();
-        if name.is_empty() {
-            self.version_error = Some("请先输入包名".to_string());
-            cx.notify();
-            return;
-        }
-        if self.version_busy {
-            return;
-        }
-        self.version_busy = true;
-        self.version_error = None;
-        self.versions.clear();
-        self.selected_version = None;
-        cx.notify();
-
-        let service = self.package_service.clone();
-        cx.spawn(async move |this, cx| {
-            let config = UvConfigService::load().unwrap_or_default();
-            let index = if config.default_index.is_empty() {
-                crate::plugins::pip::package_service::DEFAULT_INDEX.to_string()
-            } else {
-                config.default_index
-            };
-            let result = cx
-                .background_executor()
-                .spawn(async move { service.query_index_versions(&index, &name) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.version_busy = false;
-                match result {
-                    Ok(versions) => {
-                        this.selected_version = versions.first().cloned();
-                        this.versions = versions;
-                    }
-                    Err(err) => this.version_error = Some(err),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn select_version(&mut self, version: String, cx: &mut Context<Self>) {
-        self.selected_version = Some(version);
-        cx.notify();
-    }
-
-    /// 弹窗确认安装：选中版本时拼 `name==version`，否则按裸包名安装。
-    fn confirm_install_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.install_pkg_input.read(cx).value().trim().to_string();
-        if name.is_empty() {
-            return;
-        }
-        let spec = match &self.selected_version {
-            Some(version) if !version.is_empty() => format!("{name}=={version}"),
-            _ => name,
-        };
-        let Some(env) = self.current_env().cloned() else {
-            self.set_status("请先选择一个环境", StatusTone::Info);
-            cx.notify();
-            return;
-        };
-        self.install_spec(env, spec, cx);
-        let _ = window;
-    }
 
     /// 按安装规格在当前环境安装；子进程在后台执行，仅安装项进入忙碌态，UI 不阻塞整表。
     fn install_spec(&mut self, env: PythonEnvironment, spec: String, cx: &mut Context<Self>) {
-        if self.busy || self.installing.is_some() {
+        if self.installing.is_some() {
             return;
         }
         self.installing = Some(spec.clone());
@@ -785,7 +630,7 @@ impl PipPanel {
             cx.notify();
             return;
         };
-        if self.busy || self.installing.is_some() {
+        if self.installing.is_some() {
             return;
         }
         let pkg_name = pkg.name.clone();
@@ -850,707 +695,8 @@ impl PipPanel {
         .detach();
     }
 
-    /// 打开包详情对话框：后台执行 `uv pip show`，面板内展示加载态 / 元数据 / 错误。
-    fn open_detail_dialog(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        env: PythonEnvironment,
-        row: PackageRow,
-    ) {
-        let service = self.package_service.clone();
-        let detail = cx.new(|cx| {
-            PackageDetailPanel::new(cx, env.python_path, env.manager, row.name.clone(), service)
-        });
-        let title = format!("包详情 · {}", row.name);
-        window.open_dialog(cx, move |dialog, _window, _cx| {
-            let detail = detail.clone();
-            let title = title.clone();
-            dialog
-                .title(title)
-                .width(px(560.))
-                .content(move |body, _window, _cx| body.child(detail.clone().into_any_element()))
-        });
-    }
-
-    /// 打开 uv 缓存对话框：展示目录 / 大小，提供清空与清理过期两个操作。
-    fn open_cache_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.cache_dir = String::new();
-        self.cache_size = String::new();
-        self.cache_busy = true;
-        self.cache_message = None;
-        self.refresh_cache_info(cx);
-
-        let weak = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _window, cx| {
-            let weak_c = weak.clone();
-            let weak_f = weak.clone();
-
-            dialog
-                .title("uv 缓存")
-                .width(px(460.))
-                .content(move |body, _window, cx| {
-                    let snapshot = weak_c.upgrade().map(|entity| entity.read(cx));
-                    let dir = snapshot
-                        .as_ref()
-                        .map(|s| s.cache_dir.clone())
-                        .unwrap_or_default();
-                    let size = snapshot
-                        .as_ref()
-                        .map(|s| s.cache_size.clone())
-                        .unwrap_or_default();
-                    let busy = snapshot.as_ref().map(|s| s.cache_busy).unwrap_or(false);
-                    let message = snapshot.as_ref().and_then(|s| s.cache_message.clone());
-
-                    let mut content = body.gap_3();
-                    content = content.child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(64.))
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("目录"),
-                            )
-                            .child(div().flex_1().text_xs().child(dir_or_placeholder(&dir))),
-                    );
-                    content = content.child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(64.))
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("大小"),
-                            )
-                            .child(div().flex_1().text_xs().child(dir_or_placeholder(&size))),
-                    );
-
-                    if busy && dir.is_empty() && size.is_empty() {
-                        content = content.child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(Spinner::new().xsmall())
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("正在读取缓存信息…"),
-                                ),
-                        );
-                    }
-
-                    if let Some((text, tone)) = message {
-                        let color = match tone {
-                            StatusTone::Error => cx.theme().danger,
-                            StatusTone::Success => cx.theme().success,
-                            StatusTone::Working => cx.theme().accent,
-                            StatusTone::Info => cx.theme().muted_foreground,
-                        };
-                        content = content.child(div().text_xs().text_color(color).child(text));
-                    }
-                    content
-                })
-                .footer({
-                    let snapshot = weak_f.upgrade().map(|entity| entity.read(cx));
-                    let busy = snapshot.as_ref().map(|s| s.cache_busy).unwrap_or(false);
-                    let prune_weak = weak_f.clone();
-                    let clean_weak = weak_f.clone();
-                    DialogFooter::new()
-                        // .child(DialogClose::new().trigger(|b| b.outline().label("关闭")))
-                        .child(
-                            Button::new("cache-prune")
-                                .primary()
-                                .label("清理过期")
-                                .disabled(busy)
-                                .on_click(move |_event, _window, cx| {
-                                    if let Some(this) = prune_weak.upgrade() {
-                                        this.update(cx, |this, cx| {
-                                            this.run_cache_action(CacheAction::Prune, cx);
-                                        });
-                                    }
-                                }),
-                        )
-                        .child(
-                            Button::new("cache-clean")
-                                .danger()
-                                .label("清理全部")
-                                .disabled(busy)
-                                .on_click(move |_event, _window, cx| {
-                                    if let Some(this) = clean_weak.upgrade() {
-                                        this.update(cx, |this, cx| {
-                                            this.run_cache_action(CacheAction::Clean, cx);
-                                        });
-                                    }
-                                }),
-                        )
-                })
-        });
-    }
-
-    /// 打开环境信息对话框：后台自省解释器与 uv 版本，结构化展示。
-    fn open_env_info_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(env) = self.current_env().cloned() else {
-            self.set_status("请先选择环境", StatusTone::Info);
-            cx.notify();
-            return;
-        };
-        self.info_busy = true;
-        self.info = None;
-        self.info_uv = String::new();
-        self.info_error = None;
-
-        let service = self.package_service.clone();
-        let env_path = env.python_path.clone();
-        cx.spawn(async move |this, cx| {
-            let inspect = service.inspect(&env_path);
-            let uv = service.uv_version();
-            let _ = this.update(cx, |this, cx| {
-                let mut errors: Vec<String> = Vec::new();
-                match inspect {
-                    Ok(inspect) => this.info = Some(inspect),
-                    Err(err) => errors.push(err),
-                }
-                this.info_uv = non_blank(&uv.stdout)
-                    .or_else(|| non_blank(&uv.stderr))
-                    .unwrap_or_default()
-                    .to_string();
-                if !uv.success() && this.info_uv.is_empty() {
-                    errors.push("uv 版本不可用".to_string());
-                }
-                this.info_error = if errors.is_empty() {
-                    None
-                } else {
-                    Some(errors.join("；"))
-                };
-                this.info_busy = false;
-                cx.notify();
-            });
-        })
-        .detach();
-
-        let weak = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _window, _cx| {
-            let weak_c = weak.clone();
-            dialog
-                .title("环境信息")
-                .width(px(660.))
-                .content(move |body, _window, cx| {
-                    let snapshot = weak_c.upgrade().map(|entity| entity.read(cx));
-                    let busy = snapshot.as_ref().map(|s| s.info_busy).unwrap_or(true);
-                    let info = snapshot.as_ref().and_then(|s| s.info.clone());
-                    let uv = snapshot
-                        .as_ref()
-                        .map(|s| s.info_uv.clone())
-                        .unwrap_or_default();
-                    let error = snapshot.as_ref().and_then(|s| s.info_error.clone());
-                    let env_name = snapshot
-                        .as_ref()
-                        .and_then(|s| s.current_env().map(|e| e.name.clone()))
-                        .unwrap_or_default();
-
-                    let mut content = body.gap_3();
-                    if busy && info.is_none() {
-                        content = content.child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(Spinner::new().xsmall())
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("正在读取环境信息…"),
-                                ),
-                        );
-                    }
-                    if let Some(err) = error {
-                        content =
-                            content.child(div().text_xs().text_color(cx.theme().danger).child(err));
-                    }
-                    if let Some(info) = info {
-                        content = content.child(Self::render_info_fields(&info, &env_name, &uv));
-                    }
-                    content
-                })
-                .footer(
-                    DialogFooter::new()
-                        .child(DialogClose::new().trigger(|b| b.outline().label("关闭"))),
-                )
-        });
-    }
-
-    /// 环境信息键值行：字段与来源见调研结论；拿不到的值显示占位，不编造。
-    fn render_info_fields(info: &EnvInspect, env_name: &str, uv: &str) -> AnyElement {
-        // let index = UvConfigService::load()
-        //     .map(|cfg| cfg.default_index)
-        //     .unwrap_or_default();
-        let is_venv = info.is_virtual_env();
-        let arch_bits = format!("{} · {} 位", info.architecture, info.pointer_bits);
-        let rows = vec![
-            DescriptionItem::new("名  称").value(env_name.to_string()),
-            DescriptionItem::new("解释器").value(info.executable.clone()),
-            DescriptionItem::new("实  现").value(display_impl(&info.implementation)),
-            DescriptionItem::new("版  本").value(info.python_version.clone()),
-            DescriptionItem::new("架构/位数").value(arch_bits),
-            DescriptionItem::new("目  录").value(if is_venv {
-                info.prefix.clone()
-            } else {
-                "—（系统环境）".into()
-            }),
-            DescriptionItem::new("是否系统环境").value(if is_venv { "否" } else { "是" }),
-            DescriptionItem::new("uv 版本").value(if uv.trim().is_empty() {
-                "不可用".into()
-            } else {
-                uv.to_string()
-            }),
-            // DescriptionItem::new("当前主镜像 index-url").value(
-            //     if index.trim().is_empty() { "未配置".into() } else { index }
-            // ),
-        ];
-        DescriptionList::horizontal()
-            // .bordered(false)
-            .columns(1)
-            .children(rows)
-            .into_any_element()
-    }
-
-    /// 后台读取缓存目录与大小，回写对话框状态。
-    fn refresh_cache_info(&mut self, cx: &mut Context<Self>) {
-        self.cache_busy = true;
-        self.cache_message = None;
-        cx.notify();
-
-        let service = UvCacheService::default();
-        cx.spawn(async move |this, cx| {
-            let dir = service.dir();
-            let size = service.size();
-            let _ = this.update(cx, |this, cx| {
-                let mut errors: Vec<String> = Vec::new();
-                match dir {
-                    Ok(d) => this.cache_dir = d,
-                    Err(e) => {
-                        this.cache_dir = String::new();
-                        errors.push(e);
-                    }
-                }
-                match size {
-                    Ok(s) => this.cache_size = s,
-                    Err(e) => {
-                        this.cache_size = String::new();
-                        errors.push(e);
-                    }
-                }
-                this.cache_message = if errors.is_empty() {
-                    None
-                } else {
-                    Some((errors.join("；"), StatusTone::Error))
-                };
-                this.cache_busy = false;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// 后台执行缓存清理（clean / prune），成功后回读大小，失败如实透出错误。
-    fn run_cache_action(&mut self, action: CacheAction, cx: &mut Context<Self>) {
-        if self.cache_busy {
-            return;
-        }
-        self.cache_busy = true;
-        let pending = match action {
-            CacheAction::Clean => "正在清空全部缓存…",
-            CacheAction::Prune => "正在清理过期缓存…",
-        };
-        self.cache_message = Some((pending.into(), StatusTone::Working));
-        cx.notify();
-
-        let service = UvCacheService::default();
-        cx.spawn(async move |this, cx| {
-            let res = match action {
-                CacheAction::Clean => service.clean(),
-                CacheAction::Prune => service.prune(),
-            };
-            let outcome = if res.success() {
-                Ok(match action {
-                    CacheAction::Clean => "已清空全部缓存",
-                    CacheAction::Prune => "已清理过期缓存条目",
-                })
-            } else {
-                Err(first_line(&res.summary()))
-            };
-            let size = service.size();
-            let _ = this.update(cx, |this, cx| {
-                if let Ok(s) = size {
-                    this.cache_size = s;
-                }
-                this.cache_message = Some(match outcome {
-                    Ok(msg) => (msg.into(), StatusTone::Success),
-                    Err(err) => (err, StatusTone::Error),
-                });
-                this.cache_busy = false;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// 打开 uv 源配置对话框：读写用户级 uv.toml，界面不暴露源文件。
-    fn open_config_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let config = UvConfigService::load().unwrap_or_default();
-        let config_path =
-            UvConfigService::config_path().unwrap_or_else(|_| PathBuf::from("uv.toml"));
-        let extra_initial = config.extra_indexes.first().cloned().unwrap_or_default();
-
-        let index_url =
-            cx.new(|cx| InputState::new(window, cx).default_value(config.default_index));
-        let extra_url = cx.new(|cx| InputState::new(window, cx).default_value(extra_initial));
-
-        let weak = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _window, _cx| {
-            let index_c = index_url.clone();
-            let extra_c = extra_url.clone();
-            let path_c = config_path.clone();
-            let weak_c = weak.clone();
-            let index_f = index_c.clone();
-            let extra_f = extra_c.clone();
-
-            dialog
-                .title("uv 源配置")
-                .width(px(560.))
-                .content(move |body, _window, _cx| {
-                    body.gap_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(_cx.theme().muted_foreground)
-                                .child(format!(
-                                    "配置文件：{}\n用户级配置，对 uv / uv pip 命令生效",
-                                    path_c.display()
-                                )),
-                        )
-                        .child(config_field("主源（默认索引）".into(), &index_c))
-                        .child(mirror_preset_field(&index_c))
-                        .child(config_field("附加源（可选）".into(), &extra_c))
-                })
-                .footer(
-                    DialogFooter::new()
-                        .child(DialogClose::new().trigger(|b| b.outline().label("取消")))
-                        .child(DialogAction::new().child(
-                            Button::new("config-save").primary().label("保存").on_click(
-                                move |_event, window, cx| {
-                                    let read = |state: &Entity<InputState>| {
-                                        state.read(cx).value().trim().to_string()
-                                    };
-                                    let main = read(&index_f);
-                                    let extra = read(&extra_f);
-                                    let extra_indexes = if extra.is_empty() {
-                                        Vec::new()
-                                    } else {
-                                        vec![extra]
-                                    };
-                                    let config = UvIndexConfig {
-                                        default_index: main,
-                                        extra_indexes,
-                                    };
-                                    if let Some(this) = weak_c.upgrade() {
-                                        this.update(cx, |this, cx| {
-                                            this.apply_uv_config(config, cx)
-                                        });
-                                    }
-                                    window.close_dialog(cx);
-                                },
-                            ),
-                        )),
-                )
-        });
-    }
 }
 
-/// 镜像预设下拉：选中后回填主源 URL。
-fn mirror_preset_field(index: &Entity<InputState>) -> AnyElement {
-    let index_c = index.clone();
-    let trigger = Button::new("mirror-preset")
-        .outline()
-        .label("选择镜像预设")
-        .dropdown_caret(true);
-
-    h_flex()
-        .gap_2()
-        .items_center()
-        .child(div().w(px(150.)).child(""))
-        .child(trigger.dropdown_menu(move |menu, _window, _cx| {
-            let mut menu = menu.min_w(px(220.));
-            for mirror in UV_MIRRORS {
-                let index_c = index_c.clone();
-                let url = mirror.index_url;
-                menu = menu.item(
-                    PopupMenuItem::new(mirror.name).on_click(move |_, window, cx| {
-                        index_c.update(cx, |state, cx| state.set_value(url, window, cx));
-                    }),
-                );
-            }
-            menu
-        }))
-        .into_any_element()
-}
-
-fn config_field(label: SharedString, state: &Entity<InputState>) -> AnyElement {
-    h_flex()
-        .gap_2()
-        .items_center()
-        .child(div().w(px(150.)).child(label))
-        .child(div().flex_1().child(Input::new(state)))
-        .into_any_element()
-}
-
-impl Render for PipPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .id("pip-panel")
-            .size_full()
-            .flex_col()
-            .overflow_hidden()
-            .p_3()
-            .gap_2()
-            .child(self.render_header(cx))
-            .child(self.render_package_pane(cx))
-            .child(self.render_status_bar(cx))
-    }
-}
-
-impl PipPanel {
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .items_center()
-            .gap_2()
-            .child("环境".into_any_element())
-            .child(self.render_env_selector(cx))
-            .child(div().flex_1())
-            .child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(
-                        Button::new("refresh-envs")
-                            .ghost()
-                            .icon(icons::icon_refresh())
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_envs(cx))),
-                    )
-                    .child(
-                        Button::new("import-env")
-                            .ghost()
-                            .label("导入虚拟环境")
-                            .on_click(cx.listener(|this, _, _, cx| this.import_environment(cx))),
-                    )
-                    .child(Button::new("config-env").ghost().label("配置").on_click(
-                        cx.listener(|this, _, window, cx| this.open_config_dialog(window, cx)),
-                    ))
-                    .child(
-                        Button::new("remove-env")
-                            .danger()
-                            .label("移除")
-                            .disabled(self.selected_env.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| this.remove_selected(cx))),
-                    )
-                    .child(Button::new("cache-env").ghost().label("缓存").on_click(
-                        cx.listener(|this, _, window, cx| this.open_cache_dialog(window, cx)),
-                    ))
-                    .child(Button::new("info-env").ghost().label("环境信息").on_click(
-                        cx.listener(|this, _, window, cx| this.open_env_info_dialog(window, cx)),
-                    )),
-            )
-    }
-
-    /// 环境下拉：替换旧的左侧环境列表。
-    fn render_env_selector(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = self.current_env();
-        let label = current
-            .map(|env| env.name.clone())
-            .unwrap_or_else(|| "选择 Python 环境".to_string());
-        let env_count = self.envs.len();
-
-        let trigger = Button::new("env-selector")
-            .primary()
-            .large()
-            .min_w(px(260.))
-            .label(label)
-            .disabled(self.envs.is_empty())
-            .dropdown_caret(true);
-
-        let items: Vec<(usize, PythonEnvironment)> =
-            self.envs.iter().cloned().enumerate().collect();
-        let weak = cx.weak_entity();
-        trigger.dropdown_menu(move |menu, _window, _cx| {
-            let mut menu = menu.min_w(px(260.)).max_w(px(360.));
-            for (idx, env) in items.iter().cloned() {
-                let checked = weak
-                    .upgrade()
-                    .map(|e| e.read(_cx).selected_env == Some(idx))
-                    .unwrap_or(false);
-                let env_clone = env.clone();
-                let weak = weak.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(env_clone.name.clone())
-                        .checked(checked)
-                        .on_click(move |_event, window, cx| {
-                            if let Some(this) = weak.upgrade() {
-                                this.update(cx, |this, cx| this.select_env(idx, cx));
-                            }
-                            let _ = window;
-                        }),
-                );
-            }
-            let _ = env_count;
-            menu
-        })
-    }
-
-    /// 包列表操作台：在表头命令行与底部状态栏之间占满剩余高度，列表内部滚动。
-    fn render_package_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .gap_2()
-            .child(self.render_command_bar(cx))
-            .child(self.render_package_table(cx))
-    }
-
-    fn render_command_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .gap_2()
-            .items_center()
-            .child(
-                div().flex_1().child(
-                    Input::new(&self.query_input)
-                        // .small()
-                        .aria_label("搜索已安装包"),
-                ),
-            )
-            .child(
-                Button::new("install-pkg")
-                    .primary()
-                    .label("安装")
-                    .disabled(self.selected_env.is_none() || self.busy || self.installing.is_some())
-                    .when(self.installing.is_some(), |this| {
-                        this.child(Spinner::new().xsmall())
-                    })
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_install_dialog(window, cx)),
-                    ),
-            )
-            .child(
-                Button::new("upgrade-pkg")
-                    .ghost()
-                    .label("升级")
-                    .disabled(
-                        self.selected_package.is_none() || self.busy || self.upgrading.is_some(),
-                    )
-                    .when(self.upgrading.is_some(), |this| {
-                        this.child(Spinner::new().xsmall())
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let Some(idx) = this.selected_package else {
-                            return;
-                        };
-                        let Some(pkg) = this.packages.get(idx).cloned() else {
-                            return;
-                        };
-                        let Some(env) = this.current_env().cloned() else {
-                            return;
-                        };
-                        this.upgrade_package(&env.python_path, &env.manager, &pkg, cx);
-                    })),
-            )
-            .child(
-                Button::new("uninstall-pkg")
-                    .danger()
-                    .label("卸载")
-                    .disabled(
-                        self.selected_package.is_none() || self.busy || self.installing.is_some(),
-                    )
-                    .when(self.installing.is_some(), |this| {
-                        this.child(Spinner::new().xsmall())
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.uninstall_package(cx))),
-            )
-    }
-
-    /// 包列表表格：使用 DataTable 渲染，查询过滤由 delegate 的行数据决定。
-    fn render_package_table(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty_text = if self.selected_env.is_none() {
-            "请先选择环境"
-        } else if self.busy {
-            ""
-        } else if self.packages.is_empty() {
-            "该环境没有已安装的包"
-        } else {
-            ""
-        };
-
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .gap_0()
-            .child(DataTable::new(&self.table_state).stripe(true).bordered(true))
-            .when(!empty_text.is_empty(), |this| {
-                this.child(
-                    div()
-                        .p_3()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(empty_text),
-                )
-            })
-    }
-
-    fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let status_color = match self.status_tone {
-            StatusTone::Error => cx.theme().danger,
-            StatusTone::Success => cx.theme().success,
-            StatusTone::Working => cx.theme().accent,
-            StatusTone::Info => cx.theme().muted_foreground,
-        };
-        div().h(px(28.)).flex_shrink_0().child(
-            StatusBar::new()
-                .size_full()
-                .left(
-                    h_flex()
-                        .items_center()
-                        .gap_2()
-                        .when(
-                            self.busy
-                                || self.outdated_busy
-                                || self.upgrading.is_some()
-                                || self.installing.is_some(),
-                            |this| this.child(Spinner::new().xsmall()),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(status_color)
-                                .child(self.status.clone()),
-                        ),
-                )
-                .right(
-                    h_flex()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(div().child(format!("环境 {}", self.envs.len())))
-                        .child(div().child(format!("包 {}", self.packages.len()))),
-                ),
-        )
-    }
-}
 
 fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or_default().trim().to_string()
@@ -1581,3 +727,8 @@ fn display_impl(raw: &str) -> String {
         other => other.to_string(),
     }
 }
+
+mod dialogs;
+mod install_dialog;
+mod form;
+mod render;

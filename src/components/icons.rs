@@ -18,12 +18,13 @@ const BRAND_PYTHON: &[u8] = SIPYTHON.svg.as_bytes();
 const BRAND_OPENJDK: &[u8] = SIOPENJDK.svg.as_bytes();
 const BRAND_MYSQL: &[u8] = SIMYSQL.svg.as_bytes();
 
-pub fn app_logo(cx: &App) -> impl IntoElement {
+/// 横向品牌组合（图标 + 文字），按宽度等比缩放（原始比例 720×256）。
+pub fn app_logo(cx: &App, width: f32) -> impl IntoElement {
     Icon::default()
         .data(APP_LOGO)
         .text_color(cx.theme().primary)
-        .w(px(216.))
-        .h(px(76.8))
+        .w(px(width))
+        .h(px(width * 256. / 720.))
 }
 
 pub fn icon_github() -> Icon {

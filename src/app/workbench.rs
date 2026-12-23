@@ -11,8 +11,10 @@ use gpui_kit::component::sidebar::{
     Sidebar, SidebarCollapsible, SidebarFooter, SidebarGroup, SidebarItem, SidebarMenu,
     SidebarMenuItem,
 };
-use gpui_kit::component::{ActiveTheme as _, Selectable, Sizable, h_flex, tag::Tag, v_flex};
-use gpui_kit::{AnyElement, App, Context, Entity, Subscription, Window, div, px};
+use gpui_kit::component::{
+    ActiveTheme as _, Selectable, Sizable, StyledExt as _, TitleBar, h_flex, tag::Tag, v_flex,
+};
+use gpui_kit::{AnyElement, Context, Entity, Subscription, Window, div, px};
 use gpui_kit::prelude::*;
 // use rusqlite::types::Type::Text;
 
@@ -258,6 +260,11 @@ impl Render for Workbench {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(
+                TitleBar::new()
+                    .child(icons::app_logo(cx, 96.))
+                    .child(self.render_permission_badge(cx)),
+            )
+            .child(
                 div()
                     .flex_1()
                     .min_h_0()
@@ -270,6 +277,30 @@ impl Render for Workbench {
 }
 
 impl Workbench {
+    /// 标题栏右侧的权限状态徽标：管理员 / 普通用户。
+    fn render_permission_badge(&self, cx: &mut Context<Self>) -> AnyElement {
+        let elevated = is_elevated();
+        let (icon, label, color) = if elevated {
+            (icons::icon_admin(), "管理", cx.theme().success)
+        } else {
+            (icons::icon_user(), "普通用户", cx.theme().warning)
+        };
+        h_flex()
+            .items_center()
+            .gap(px(4.))
+            .h(px(22.))
+            .px(px(8.))
+            .mr(px(8.))
+            .rounded_full()
+            .bg(color.opacity(0.12))
+            .border_1()
+            .border_color(color.opacity(0.25))
+            .text_color(color)
+            .child(icon.size(px(12.)))
+            .child(div().text_size(px(11.)).font_medium().child(label))
+            .into_any_element()
+    }
+
     /// 标准 Sidebar：header 真实 Input，主体分组菜单，footer 放置设置条目。
     fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // 侧栏按固定分组收纳可见模块；搜索过滤后为空的分组整组隐藏。
@@ -311,27 +342,10 @@ impl Workbench {
             })
             .collect();
 
-        let elevated = is_elevated();
-        let permission_tag = move |_window: &mut Window, _cx: &mut App| {
-            let (icon, label) = if elevated {
-                (icons::icon_admin(), "管理员")
-            } else {
-                (icons::icon_user(), "普通用户")
-            };
-            Tag::secondary().small().child(
-                h_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(icon)
-                    .child(div().child(label)),
-            )
-        };
-
         let settings_item = SidebarMenuItem::new("设置")
             .id("nav-settings")
             .icon(icons::icon_settings())
             .active(self.show_settings)
-            .suffix(permission_tag)
             .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
         let footer = SidebarFooter::new().selected(self.show_settings).child(
             settings_item
@@ -343,9 +357,10 @@ impl Workbench {
             .collapsible(SidebarCollapsible::None)
             .w(px(216.))
             .header(
-                div()
-                    .flex_1()
-                    .child(Input::new(&self.search_input).aria_label("搜索模块")),
+                v_flex().flex_1().child(
+                    Input::new(&self.search_input)
+                        .aria_label("搜索模块"),
+                ),
             )
             .children(groups)
             .footer(footer)

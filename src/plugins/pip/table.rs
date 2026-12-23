@@ -84,7 +84,7 @@ impl TableDelegate for PackageTableDelegate {
                 .as_deref()
                 .map(|name| same_path(name, &pkg.name))
                 .unwrap_or(false);
-            let row_busy = upgrading_row || uninstalling_row || panel.busy;
+            let row_busy = upgrading_row || uninstalling_row;
             let row_status = if upgrading_row {
                 Some("升级中")
             } else if uninstalling_row {

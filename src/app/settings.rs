@@ -377,7 +377,7 @@ impl Render for SettingsPanel {
                                             .flex()
                                             .items_center()
                                             .gap_3()
-                                            .child(icons::app_logo(cx))
+                                            .child(icons::app_logo(cx, 216.))
                                             .child(
                                                 div()
                                                     .text_sm()

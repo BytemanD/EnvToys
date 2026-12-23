@@ -5,10 +5,12 @@
 
 use gpui_kit::{
     AnyElement, App, ElementId, IntoElement, ParentElement, RenderOnce, Styled, StyleRefinement,
-    Window, div,
+    Window, div, px,
 };
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
+
+use crate::components::design::{self, RADIUS_LG, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BASE};
 
 /// 一张分区卡片。
 ///
@@ -77,17 +79,18 @@ impl RenderOnce for SectionCard {
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .gap_2()
-                    .px_4()
-                    .pt_3()
+                    .gap(px(SPACE_2))
+                    .px(px(SPACE_4))
+                    .pt(px(SPACE_3))
+                    .pb(px(SPACE_1))
                     .child(
                         h_flex()
                             .items_center()
-                            .gap_2()
+                            .gap(px(SPACE_2))
                             .when_some(self.title, |this, title| {
                                 this.child(
                                     div()
-                                        .text_sm()
+                                        .text_size(px(TEXT_BASE))
                                         .font_medium()
                                         .text_color(cx.theme().foreground)
                                         .child(title),
@@ -97,7 +100,7 @@ impl RenderOnce for SectionCard {
                     .child(
                         h_flex()
                             .items_center()
-                            .gap_2()
+                            .gap(px(SPACE_2))
                             .when_some(self.trailing, |this, trailing| this.child(trailing)),
                     ),
             ),
@@ -106,12 +109,12 @@ impl RenderOnce for SectionCard {
         v_flex()
             .id(self.id.unwrap_or("section-card".into()))
             .w_full()
-            .gap_2()
+            .gap(px(SPACE_1))
             .bg(cx.theme().group_box)
             .border_1()
-            .border_color(cx.theme().border)
-            .rounded(cx.theme().radius_lg)
-            .shadow_xs()
+            .border_color(design::card_border(cx))
+            .rounded(px(RADIUS_LG))
+            .shadow(design::card_shadow(cx))
             .overflow_hidden()
             .refine_style(&self.style)
             .when_some(header, |this, header| this.child(header))
@@ -119,9 +122,10 @@ impl RenderOnce for SectionCard {
                 // 内容区按卡片剩余高度伸缩：固定高度卡片里的滚动列表才能拿到有界高度，
                 // 否则 flex_1 列表会按内容撑高并溢出卡片覆盖下方区域。
                 v_flex()
-                    .gap_2()
-                    .px_4()
-                    .pb_3()
+                    .gap(px(SPACE_3))
+                    .px(px(SPACE_4))
+                    .pb(px(SPACE_4))
+                    .pt(px(SPACE_1))
                     .flex_grow(1.)
                     .flex_shrink(1.)
                     .min_h_0()

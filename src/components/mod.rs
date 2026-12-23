@@ -3,7 +3,9 @@
 //! 这里只放与业务无关的通用容器与布局拼装；状态、业务逻辑仍归各插件模块。
 //! 各模块统一使用这里的组件搭分区，保证圆角、底色、边框、阴影与间距口径一致。
 
+pub mod design;
 pub mod section_card;
 pub mod icons;
 
+pub use design::{EmptyState, ListSkeleton, StatusBadge};
 pub use section_card::SectionCard;

@@ -4,17 +4,15 @@
 //! 按钮点击时再 `update` 回调到 `MysqlPanel` 的方法。
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable, Sizable,
-    button::{Button, ButtonVariants},
+    ActiveTheme as _, Disableable, Sizable, StyledExt as _,
+    button::{Button, ButtonCustomVariant, ButtonVariants},
     h_flex,
-    spinner::Spinner,
     table::{Column, TableDelegate, TableState},
-    tag::Tag,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, WeakEntity, Window, div, px};
 
-use crate::components::icons;
+use crate::components::design::{StatusBadge, TEXT_BASE, TEXT_SM};
 use crate::plugins::mysql::models::{InstanceAction, ServiceStatus};
 use crate::plugins::mysql::view::MysqlPanel;
 
@@ -86,49 +84,41 @@ impl TableDelegate for MysqlTableDelegate {
 
             match col_ix {
                 0 => div()
-                    .text_xs()
+                    .text_size(px(TEXT_BASE))
+                    .font_medium()
                     .child(instance.version.clone())
                     .into_any_element(),
                 1 => div()
-                    .text_xs()
+                    .text_size(px(TEXT_SM))
                     .text_color(theme.muted_foreground)
                     .child(instance.service_id.clone())
                     .into_any_element(),
                 2 => div()
-                    .text_xs()
+                    .text_size(px(TEXT_BASE))
                     .child(instance.port.to_string())
                     .into_any_element(),
                 3 => {
-                    let tag = match instance.status {
-                        ServiceStatus::Running => icons::icon_running()
-                            .text_color(theme.success)
-                            .size(px(20.))
-                            .into_any_element(),
-                        ServiceStatus::Stopped => icons::icon_stopped()
-                            .text_color(theme.warning)
-                            .size(px(20.))
-                            .into_any_element(),
-                        ServiceStatus::Starting | ServiceStatus::Stopping => {
-                            Tag::custom(theme.accent.opacity(0.15), theme.accent, theme.accent)
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(Spinner::new().xsmall().color(theme.accent))
-                                        .child(div().child(instance.status.label())),
-                                )
-                                .into_any_element()
+                    let badge = match instance.status {
+                        ServiceStatus::Running => {
+                            StatusBadge::new(instance.status.label(), theme.success)
                         }
-                        ServiceStatus::NotInstalled | ServiceStatus::Unknown => {
-                            Tag::custom(theme.warning.opacity(0.15), theme.warning, theme.warning)
-                                .child(div().child(instance.status.label()))
-                                .into_any_element()
+                        ServiceStatus::Stopped => {
+                            StatusBadge::new(instance.status.label(), theme.warning)
+                        }
+                        ServiceStatus::Starting | ServiceStatus::Stopping => {
+                            StatusBadge::new(instance.status.label(), theme.accent).spinner(true)
+                        }
+                        ServiceStatus::NotInstalled => {
+                            StatusBadge::new(instance.status.label(), theme.muted_foreground)
+                        }
+                        ServiceStatus::Unknown => {
+                            StatusBadge::new(instance.status.label(), theme.warning)
                         }
                     };
-                    div().child(tag).into_any_element()
+                    div().child(badge).into_any_element()
                 }
                 4 => div()
-                    .text_xs()
+                    .text_size(px(TEXT_SM))
                     .text_color(theme.muted_foreground)
                     .child(instance.install_dir.clone())
                     .into_any_element(),
@@ -143,7 +133,7 @@ impl TableDelegate for MysqlTableDelegate {
                         // 卸载只移除服务注册，本地目录与配置仍在，可直接重新安装。
                         actions = actions.child(
                             Button::new(("row-install", row_ix))
-                                .outline()
+                                .primary()
                                 .xsmall()
                                 .label("安装")
                                 .disabled(row_action_disabled)
@@ -159,7 +149,7 @@ impl TableDelegate for MysqlTableDelegate {
                         actions = actions
                             .child(
                                 Button::new(("row-start", row_ix))
-                                    .ghost()
+                                    .outline()
                                     .xsmall()
                                     .label("启动")
                                     .disabled(start_disabled)
@@ -173,7 +163,7 @@ impl TableDelegate for MysqlTableDelegate {
                             )
                             .child(
                                 Button::new(("row-stop", row_ix))
-                                    .ghost()
+                                    .outline()
                                     .xsmall()
                                     .label("关闭")
                                     .disabled(stop_disabled)
@@ -207,8 +197,14 @@ impl TableDelegate for MysqlTableDelegate {
                     actions
                         .child(
                             Button::new(("row-delete", row_ix))
-                                .danger()
                                 .xsmall()
+                                .custom(
+                                    ButtonCustomVariant::new(app)
+                                        .foreground(theme.danger)
+                                        .hover_foreground(theme.danger)
+                                        .hover(theme.danger.opacity(0.12))
+                                        .active(theme.danger.opacity(0.18)),
+                                )
                                 .label("删除")
                                 .disabled(row_action_disabled)
                                 .on_click(move |_event, window, cx| {

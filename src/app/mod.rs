@@ -7,9 +7,10 @@ pub mod preferences;
 pub mod settings;
 pub mod workbench;
 
+use gpui_kit::component::TitleBar;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::prelude::*;
-use gpui_kit::{Bounds, Hsla, TitlebarOptions, WindowBounds, WindowOptions, px, rgb, size};
+use gpui_kit::{Bounds, Hsla, WindowBounds, px, rgb, size};
 
 use crate::app::workbench::Workbench;
 use crate::core::log;
@@ -158,18 +159,11 @@ pub fn run() {
             });
 
             let bounds = Bounds::centered(None, size(px(1120.), px(700.)), cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("EnvToys".into()),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| cx.new(|cx| Workbench::new(window, cx)),
-            )
+            let mut options = TitleBar::window_options();
+            options.window_bounds = Some(WindowBounds::Windowed(bounds));
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| Workbench::new(window, cx))
+            })
             .detach_and_log_err(cx);
         });
 }
