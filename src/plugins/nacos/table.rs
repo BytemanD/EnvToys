@@ -113,7 +113,7 @@ impl TableDelegate for NacosTableDelegate {
                                 )
                                 .into_any_element()
                         }
-                        ServiceStatus::Unknown => {
+                        ServiceStatus::NotInstalled | ServiceStatus::Unknown => {
                             Tag::custom(theme.warning.opacity(0.15), theme.warning, theme.warning)
                                 .child(div().child(instance.status.label()))
                                 .into_any_element()

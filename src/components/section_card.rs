@@ -112,13 +112,19 @@ impl RenderOnce for SectionCard {
             .border_color(cx.theme().border)
             .rounded(cx.theme().radius_lg)
             .shadow_xs()
+            .overflow_hidden()
             .refine_style(&self.style)
             .when_some(header, |this, header| this.child(header))
             .child(
+                // 内容区按卡片剩余高度伸缩：固定高度卡片里的滚动列表才能拿到有界高度，
+                // 否则 flex_1 列表会按内容撑高并溢出卡片覆盖下方区域。
                 v_flex()
                     .gap_2()
                     .px_4()
                     .pb_3()
+                    .flex_grow(1.)
+                    .flex_shrink(1.)
+                    .min_h_0()
                     .refine_style(&self.body_style)
                     .children(self.children),
             )

@@ -107,6 +107,19 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             created_at INTEGER NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS mysql_instances (
+            service_id TEXT PRIMARY KEY,
+            version TEXT NOT NULL,
+            service_name TEXT NOT NULL,
+            port INTEGER NOT NULL,
+            install_dir TEXT NOT NULL,
+            xml_path TEXT NOT NULL,
+            source_zip TEXT NOT NULL DEFAULT '',
+            status_snapshot TEXT NOT NULL DEFAULT '',
+            status_detail TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS jdk_installs (
             id TEXT PRIMARY KEY,
             vendor TEXT NOT NULL,

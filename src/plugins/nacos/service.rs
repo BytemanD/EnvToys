@@ -5,22 +5,18 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use zip::ZipArchive;
 
 pub(crate) use crate::core::archive::{common_top_dir, extract_zip};
-use crate::core::command::{
-    CommandOutput, run_command_text_status, run_command_with_timeout, spawn_detached,
+use crate::core::command::{CommandOutput, spawn_detached};
+pub(crate) use crate::core::winsw::{
+    ACTION_TIMEOUT, INSTALL_TIMEOUT, STATUS_TIMEOUT, action_args, escape_xml, first_line,
+    now_epoch_secs, parse_status, run_winsw, xml_path_for,
 };
 use crate::plugins::nacos::config_service::NacosConfig;
 use crate::plugins::nacos::models::{NacosInstance, ServiceStatus};
 use crate::plugins::nacos::store::NacosStore;
-
-/// WinSW 命令超时（安装 / 卸载给 90 秒，状态查询 15 秒）。
-const INSTALL_TIMEOUT: Duration = Duration::from_secs(90);
-const ACTION_TIMEOUT: Duration = Duration::from_secs(60);
-const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Default)]
 pub struct NacosService {
@@ -36,7 +32,7 @@ impl NacosService {
     pub fn list_instances(&self, cfg: &NacosConfig) -> Vec<NacosInstance> {
         let mut instances = self.store.list();
         for inst in instances.iter_mut() {
-            let output = self.run_winsw(cfg, "status", &inst.xml_path, STATUS_TIMEOUT);
+            let output = run_winsw(cfg.winsw_exe(), "status", &inst.xml_path, STATUS_TIMEOUT);
             let (status, detail) = parse_status(&output);
             inst.status = status;
             inst.status_detail = detail;
@@ -93,12 +89,22 @@ impl NacosService {
         let xml_path = xml_path_for(&target_dir);
         fs::write(&xml_path, xml).map_err(|e| format!("写入服务配置 xml 失败: {e}"))?;
 
-        let install = self.run_winsw(cfg, "install", &xml_path.to_string_lossy(), INSTALL_TIMEOUT);
+        let install = run_winsw(
+            cfg.winsw_exe(),
+            "install",
+            &xml_path.to_string_lossy(),
+            INSTALL_TIMEOUT,
+        );
         if !install.success() {
             return Err(format!("WinSW 安装失败：{}", first_line(&install.summary())));
         }
 
-        let status_out = self.run_winsw(cfg, "status", &xml_path.to_string_lossy(), STATUS_TIMEOUT);
+        let status_out = run_winsw(
+            cfg.winsw_exe(),
+            "status",
+            &xml_path.to_string_lossy(),
+            STATUS_TIMEOUT,
+        );
         let (status, detail) = parse_status(&status_out);
 
         let instance = NacosInstance {
@@ -132,9 +138,14 @@ impl NacosService {
         spawn_detached(cfg.winsw_exe(), &action_args("stop", xml_path), &[])
     }
 
+    /// 重新安装服务：`<WinSW.exe> install <xml路径>`（复用现有部署目录与配置，不重新解压）。
+    pub fn install(&self, cfg: &NacosConfig, xml_path: &str) -> CommandOutput {
+        run_winsw(cfg.winsw_exe(), "install", xml_path, INSTALL_TIMEOUT)
+    }
+
     /// 卸载服务：`<WinSW.exe> uninstall <xml路径>`（走 WinSW 注册表里移除，本地文件保留）。
     pub fn uninstall(&self, cfg: &NacosConfig, xml_path: &str) -> CommandOutput {
-        self.run_winsw(cfg, "uninstall", xml_path, ACTION_TIMEOUT)
+        run_winsw(cfg.winsw_exe(), "uninstall", xml_path, ACTION_TIMEOUT)
     }
 
     /// 删除实例：先尽力走 WinSW 卸载，再移除本地部署目录与 xml。
@@ -177,32 +188,11 @@ impl NacosService {
         }
     }
 
-    /// 执行一条 WinSW 命令；该版本 WinSW 全部子命令都接配置 xml 路径。
-    /// `status` 以 stdout 文本为准，非零退出码属正常语义，不按命令失败记日志。
-    fn run_winsw(
-        &self,
-        cfg: &NacosConfig,
-        cmd: &str,
-        target: &str,
-        timeout: Duration,
-    ) -> CommandOutput {
-        if cmd == "status" {
-            run_command_text_status(cfg.winsw_exe(), &[cmd, target], &[], timeout)
-        } else {
-            run_command_with_timeout(cfg.winsw_exe(), &[cmd, target], &[], timeout)
-        }
-    }
-
     /// 查询单个实例当前状态；status 命令经统一封装，输出与退出码由命令层记录。
     pub fn check_status(&self, cfg: &NacosConfig, xml_path: &str) -> (ServiceStatus, String) {
-        let output = self.run_winsw(cfg, "status", xml_path, STATUS_TIMEOUT);
+        let output = run_winsw(cfg.winsw_exe(), "status", xml_path, STATUS_TIMEOUT);
         parse_status(&output)
     }
-}
-
-/// start/stop 的命令参数：附加 `--no-wait`，不等服务真正到位，终态交给面板轮询。
-pub(crate) fn action_args<'a>(cmd: &'a str, target: &'a str) -> Vec<&'a str> {
-    vec![cmd, target, "--no-wait"]
 }
 
 /// 从文件名 / 目录名中解析版本号；识别不出返回 `None`。
@@ -256,19 +246,6 @@ pub(crate) fn service_id_for(version: &str) -> String {
 /// 版本部署目录：`<存储目录>/apps/nacos/nacos-<版本>`。
 pub(crate) fn target_dir_for(root: &Path, version: &str) -> PathBuf {
     root.join("nacos").join(service_id_for(version))
-}
-
-/// 生成部署目录旁的 xml 路径：`<安装目录>.xml`。
-pub(crate) fn xml_path_for(install_dir: &Path) -> PathBuf {
-    let Some(name) = install_dir.file_name() else {
-        return install_dir.join("service.xml");
-    };
-    let mut xml_name = name.to_os_string();
-    xml_name.push(".xml");
-    match install_dir.parent() {
-        Some(parent) => parent.join(&xml_name),
-        None => PathBuf::from(&xml_name),
-    }
 }
 
 /// 部署前把鉴权三项写入 `conf/application.properties`：
@@ -345,58 +322,6 @@ pub(crate) fn generate_xml(cfg: &NacosConfig, version: &str, install_dir: &Path)
         workdir = escape_xml(&workdir),
         logpath = escape_xml(&logpath),
     )
-}
-
-/// XML 文本转义：`& < > " '`。
-fn escape_xml(text: &str) -> String {    text.chars()
-        .flat_map(|ch| match ch {
-            '&' => "&amp;".chars().collect(),
-            '<' => "&lt;".chars().collect(),
-            '>' => "&gt;".chars().collect(),
-            '"' => "&quot;".chars().collect(),
-            '\'' => "&apos;".chars().collect(),
-            other => vec![other],
-        })
-        .collect()
-}
-
-/// 解析 WinSW status 输出：保守关键词匹配。
-///
-/// 过渡态先判（`starting` / `stopping`），再判运行 / 停止，避免 `Active (starting)`
-/// 里的 `active` 被误判成 Running；其余（含空输出、未识别文本）一律标 `Unknown`，
-/// 不按退出码臆断。`NonExistent` 等未注册情形并入 Unknown，原始文本留 status_detail。
-fn parse_status(output: &CommandOutput) -> (ServiceStatus, String) {
-    let text = format!("{}\n{}", output.stdout.trim(), output.stderr.trim());
-    let text = text.trim().to_string();
-    let lower = text.to_lowercase();
-    let status = if lower.contains("starting") {
-        ServiceStatus::Starting
-    } else if lower.contains("stopping") {
-        ServiceStatus::Stopping
-    } else if lower.contains("stopped") || lower.contains("inactive") {
-        ServiceStatus::Stopped
-    } else if lower.contains("active")
-        || lower.contains("running")
-        || lower.contains("started")
-    {
-        ServiceStatus::Running
-    } else {
-        ServiceStatus::Unknown
-    };
-    (status, text)
-}
-
-
-fn first_line(text: &str) -> String {
-    text.lines().next().unwrap_or_default().trim().to_string()
-}
-
-/// 当前时间 epoch 秒；取不到回落 0。
-fn now_epoch_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -635,7 +560,7 @@ mod tests {
         };
         assert_eq!(parse_status(&stopping).0, ServiceStatus::Stopping);
 
-        // NonExistent 并入 Unknown。
+        // NonExistent 文本统一归为未安装（与 core::winsw 共享契约一致）。
         let nonexistent = CommandOutput {
             command: vec!["winsw".into(), "status".into()],
             exit_code: Some(1),
@@ -643,7 +568,7 @@ mod tests {
             stderr: String::new(),
             timed_out: false,
         };
-        assert_eq!(parse_status(&nonexistent).0, ServiceStatus::Unknown);
+        assert_eq!(parse_status(&nonexistent).0, ServiceStatus::NotInstalled);
     }
 
     #[test]
@@ -874,12 +799,12 @@ mod tests {
             stderr: String::new(),
             timed_out: false,
         };
-        // WinSW v3：Active 状态退出码为 1，Inactive (stopped) 为 0，NonExistent 为 1060。
+        // WinSW v3：Active 状态退出码为 1，Inactive (stopped) 为 0，NonExistent 为 1060（未安装）。
         assert_eq!(parse_status(&make(1, "Active (running)")).0, ServiceStatus::Running);
         assert_eq!(parse_status(&make(1, "Active (starting)")).0, ServiceStatus::Starting);
         assert_eq!(parse_status(&make(1, "Active (stopping)")).0, ServiceStatus::Stopping);
         assert_eq!(parse_status(&make(0, "Inactive (stopped)")).0, ServiceStatus::Stopped);
-        assert_eq!(parse_status(&make(1060, "NonExistent")).0, ServiceStatus::Unknown);
+        assert_eq!(parse_status(&make(1060, "NonExistent")).0, ServiceStatus::NotInstalled);
         assert_eq!(
             parse_status(&CommandOutput {
                 command: vec!["WinSW.exe".into(), "status".into()],

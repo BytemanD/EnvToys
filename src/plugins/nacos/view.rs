@@ -4,7 +4,7 @@
 //! 与标准组件渲染。所有子进程 / 文件选择都在后台执行器里跑，UI 线程不阻塞。
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use gpui_kit::component::{
     ActiveTheme as _, Disableable, Sizable,
@@ -21,6 +21,10 @@ use gpui_kit::{AnyElement, Context, Entity, Subscription, Window, div, px};
 
 use crate::components::icons;
 use crate::core::elevation::is_elevated;
+use crate::core::winsw::{
+    POLL_INTERVAL, POLL_TIMEOUT, SETTLE_TIMEOUT, display_status_during_action,
+    is_non_terminal, is_success_terminal, should_continue_polling,
+};
 use crate::plugins::nacos::config_service::NacosConfig;
 use crate::plugins::nacos::models::{ActionOutcome, InstanceAction, NacosInstance, ServiceStatus};
 use crate::plugins::nacos::service::NacosService;
@@ -36,17 +40,6 @@ enum StatusTone {
     Warning,
     Error,
 }
-
-/// 启停轮询间隔与总时间预算。Nacos 是 Java 服务，完整启停常需十几到几十秒，
-/// 按时间而非固定轮数收敛（每轮 status 查询本身也要耗时）。
-const POLL_INTERVAL: Duration = Duration::from_secs(2);
-const POLL_TIMEOUT: Duration = Duration::from_secs(90);
-/// 动作发起后的宽限期：WinSW `--no-wait` 返回时 SCM 可能仍报旧终态
-/// （启动后短暂 `Inactive (stopped)`、关闭后短暂 `Active (running)`），
-/// 这段时间内不判失败/超时，界面维持本动作的过渡态。
-const GRACE_PERIOD: Duration = Duration::from_secs(10);
-/// 动作超时后后台继续校准单行状态的时长（不锁按钮、不改状态栏）。
-const SETTLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// 非提权下执行服务写操作时的提示文案。
 const ADMIN_REQUIRED_MSG: &str = "请以管理员身份运行本应用后再操作服务";
@@ -347,6 +340,9 @@ impl NacosPanel {
                             InstanceAction::Stop => {
                                 ActionOutcome::Detached(service.stop(&cfg, &xml_path))
                             }
+                            InstanceAction::Install => {
+                                ActionOutcome::Blocked(service.install(&cfg, &xml_path))
+                            }
                             InstanceAction::Uninstall => {
                                 ActionOutcome::Blocked(service.uninstall(&cfg, &xml_path))
                             }
@@ -358,15 +354,16 @@ impl NacosPanel {
                     .await
             };
 
-            // 卸载：不轮询，命令成败直接定性，结束后整表刷新。
+            // 安装 / 卸载：不轮询，命令成败直接定性，结束后整表刷新。
             if let ActionOutcome::Blocked(output) = outcome {
                 let updated = this.update(cx, |this, cx| {
                     this.row_action = None;
+                    let verb = action.label();
                     if output.success() {
-                        this.set_status(format!("卸载 {service_id} 完成"), StatusTone::Success);
+                        this.set_status(format!("{verb} {service_id} 完成"), StatusTone::Success);
                     } else {
                         let summary = first_line(&output.summary());
-                        this.set_status(format!("卸载 {service_id}：{summary}"), StatusTone::Error);
+                        this.set_status(format!("{verb} {service_id}：{summary}"), StatusTone::Error);
                     }
                     cx.notify();
                     this.refresh(cx);
@@ -397,7 +394,9 @@ impl NacosPanel {
                         InstanceAction::Stop => {
                             this.set_status("关闭结果未知：命令进程未能启动", StatusTone::Warning)
                         }
-                        InstanceAction::Uninstall | InstanceAction::Delete => unreachable!(),
+                        InstanceAction::Install
+                        | InstanceAction::Uninstall
+                        | InstanceAction::Delete => unreachable!(),
                     }
                     cx.notify();
                 });
@@ -476,7 +475,9 @@ impl NacosPanel {
                         ),
                         _ => this.set_status("关闭超时，服务可能仍在停止中", StatusTone::Warning),
                     },
-                    InstanceAction::Uninstall | InstanceAction::Delete => unreachable!(),
+                    InstanceAction::Install
+                    | InstanceAction::Uninstall
+                    | InstanceAction::Delete => unreachable!(),
                 }
                 // 未到达目标终态时后台继续校准单行状态，避免服务稍后真正启停完成后
                 // 界面长期停留在旧状态；不锁按钮、不覆盖状态栏消息。
@@ -745,53 +746,6 @@ fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or_default().trim().to_string()
 }
 
-/// 动作的目标终态：启动只认 Running，关闭只认 Stopped。
-/// 不能统一按「Running/Stopped 即终态」判断，否则 `--no-wait` 后首轮查询
-/// 读到旧状态时会被误判成「启动失败」或「关闭超时」。
-fn is_success_terminal(action: InstanceAction, status: ServiceStatus) -> bool {
-    match action {
-        InstanceAction::Start => status == ServiceStatus::Running,
-        InstanceAction::Stop => status == ServiceStatus::Stopped,
-        InstanceAction::Uninstall | InstanceAction::Delete => false,
-    }
-}
-
-/// 过渡态与未知态：继续轮询，不按终态定性。
-fn is_non_terminal(status: ServiceStatus) -> bool {
-    matches!(
-        status,
-        ServiceStatus::Starting | ServiceStatus::Stopping | ServiceStatus::Unknown
-    )
-}
-
-/// 是否继续轮询：到达目标终态或超过总时间预算即结束；
-/// 宽限期内即使仍是旧终态也继续等 SCM 完成迁移。
-fn should_continue_polling(
-    action: InstanceAction,
-    status: ServiceStatus,
-    elapsed: Duration,
-    deadline: Duration,
-) -> bool {
-    if is_success_terminal(action, status) || elapsed >= deadline {
-        return false;
-    }
-    is_non_terminal(status) || elapsed < GRACE_PERIOD
-}
-
-/// 轮询期间展示给用户的行状态：宽限期内旧终态仍显示本动作的过渡态，
-/// 避免启动/关闭按钮提前恢复可点；确认失败或超过宽限期后如实展示。
-fn display_status_during_action(
-    action: InstanceAction,
-    status: ServiceStatus,
-    elapsed: Duration,
-) -> ServiceStatus {
-    if elapsed < GRACE_PERIOD && !is_success_terminal(action, status) && !is_non_terminal(status) {
-        action.transitional_status()
-    } else {
-        status
-    }
-}
-
 /// 鉴权输入行：固定宽度标签 + 标准输入框。
 fn auth_field(label: &str, state: &Entity<InputState>) -> AnyElement {
     h_flex()
@@ -805,7 +759,9 @@ fn auth_field(label: &str, state: &Entity<InputState>) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugins::nacos::table::{start_disabled, stop_disabled, row_action_disabled};
+    use crate::core::winsw::GRACE_PERIOD;
+    use crate::plugins::nacos::table::{row_action_disabled, start_disabled, stop_disabled};
+    use std::time::Duration;
 
     #[test]
     fn disabled_matrix_by_status() {

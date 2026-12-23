@@ -1,6 +1,9 @@
 pub mod jdk;
+pub mod mysql;
 pub mod nacos;
 pub mod pip;
+
+use gpui_kit::component::Sizable;
 
 use crate::{components::icons, core::plugin::{
     GROUP_MIDDLEWARE, GROUP_RUNTIME, GROUP_STORAGE, PluginMeta,
@@ -39,13 +42,13 @@ pub fn registry() -> Vec<PluginMeta> {
             built: true,
         },
         PluginMeta {
-            id: "db",
-            name: "数据库服务",
-            description: "本地数据库服务状态（占位）",
-            icon: || icons::icon_mysql(),
+            id: "mysql",
+            name: "MySQL 服务",
+            description: "离线 zip 部署 · WinSW 服务管理（多版本共存）",
+            icon: || icons::icon_mysql().large(),
             group: GROUP_STORAGE,
             order: 40,
-            built: false,
+            built: true,
         },
     ]
 }

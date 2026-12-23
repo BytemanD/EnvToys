@@ -26,6 +26,7 @@ use crate::core::plugin::{
     GROUP_MIDDLEWARE, GROUP_RUNTIME, GROUP_STORAGE, PluginMeta,
 };
 use crate::plugins::jdk::view::JdkPanel;
+use crate::plugins::mysql::view::MysqlPanel;
 use crate::plugins::nacos::view::NacosPanel;
 use crate::plugins::pip::view::PipPanel;
 use crate::plugins::registry;
@@ -37,6 +38,7 @@ pub struct Workbench {
     pip: Entity<PipPanel>,
     nacos: Entity<NacosPanel>,
     jdk: Entity<JdkPanel>,
+    mysql: Entity<MysqlPanel>,
     settings: Entity<SettingsPanel>,
     search_input: Entity<InputState>,
     _search_events: Subscription,
@@ -50,6 +52,7 @@ impl Workbench {
         let pip = cx.new(|cx| PipPanel::new(window, cx));
         let nacos = cx.new(|cx| NacosPanel::new(window, cx));
         let jdk = cx.new(|cx| JdkPanel::new(window, cx));
+        let mysql = cx.new(|cx| MysqlPanel::new(window, cx));
         let prefs = cx.new(|cx| PreferencesPanel::new(window, cx));
         let workbench_weak = cx.entity().downgrade();
         let settings = cx.new(|_cx| SettingsPanel::new(prefs.clone(), workbench_weak));
@@ -72,6 +75,7 @@ impl Workbench {
             pip,
             nacos,
             jdk,
+            mysql,
             // prefs,
             settings,
             search_input,
@@ -360,6 +364,7 @@ impl Workbench {
                     "pip" => self.pip.clone().into_any_element(),
                     "nacos" => self.nacos.clone().into_any_element(),
                     "jdk" => self.jdk.clone().into_any_element(),
+                    "mysql" => self.mysql.clone().into_any_element(),
                     _ => self.render_placeholder(&meta, cx),
                 }
             }
@@ -454,7 +459,7 @@ mod tests {
         let ids: Vec<&str> = synced.modules.iter().map(|p| p.id.as_str()).collect();
         assert!(ids.contains(&"pip"));
         assert!(ids.contains(&"nacos"));
-        assert!(ids.contains(&"db"));
+        assert!(ids.contains(&"mysql"));
         assert!(!ids.contains(&"removed-module"));
         let pip = synced.modules.iter().find(|p| p.id == "pip").unwrap();
         assert!(!pip.visible);
@@ -473,14 +478,14 @@ mod tests {
             modules: vec![
                 ModulePref { id: "pip".into(), visible: true, pinned: false, order: 30 },
                 ModulePref { id: "nacos".into(), visible: true, pinned: false, order: 10 },
-                ModulePref { id: "db".into(), visible: true, pinned: true, order: 20 },
+                ModulePref { id: "mysql".into(), visible: true, pinned: true, order: 20 },
             ],
         };
         let ids: Vec<&str> = sorted_module_pairs(&state, &entries)
             .into_iter()
             .map(|(meta, _)| meta.id)
             .collect();
-        assert_eq!(ids, vec!["db", "nacos", "pip"]);
+        assert_eq!(ids, vec!["mysql", "nacos", "pip"]);
     }
 
     #[test]
@@ -490,22 +495,22 @@ mod tests {
             modules: vec![
                 ModulePref { id: "pip".into(), visible: true, pinned: false, order: 10 },
                 ModulePref { id: "nacos".into(), visible: true, pinned: false, order: 20 },
-                ModulePref { id: "db".into(), visible: true, pinned: false, order: 30 },
+                ModulePref { id: "mysql".into(), visible: true, pinned: false, order: 30 },
             ],
         };
         let orders = swapped_orders(&state, &entries, "nacos", -1).expect("swap within group");
         assert_eq!(orders[0], ("nacos".to_string(), 10));
         assert_eq!(orders[1], ("pip".to_string(), 20));
-        assert_eq!(orders[2], ("db".to_string(), 30));
+        assert_eq!(orders[2], ("mysql".to_string(), 30));
 
         // 越界不允许。
         assert!(swapped_orders(&state, &entries, "pip", -1).is_none());
-        assert!(swapped_orders(&state, &entries, "db", 1).is_none());
+        assert!(swapped_orders(&state, &entries, "mysql", 1).is_none());
 
         // 跨置顶分组移动不允许。
         let mut pinned = state;
-        pinned.modules.iter_mut().find(|p| p.id == "db").unwrap().pinned = true;
-        assert!(swapped_orders(&pinned, &entries, "db", -1).is_none());
+        pinned.modules.iter_mut().find(|p| p.id == "mysql").unwrap().pinned = true;
+        assert!(swapped_orders(&pinned, &entries, "mysql", -1).is_none());
         assert!(swapped_orders(&pinned, &entries, "nacos", 1).is_none());
     }
 
