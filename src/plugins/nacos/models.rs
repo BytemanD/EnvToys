@@ -75,3 +75,47 @@ impl ServiceStatus {
         }
     }
 }
+
+/// 实例生命周期操作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum InstanceAction {
+    #[default]
+    Start,
+    Stop,
+    Uninstall,
+    Delete,
+}
+
+impl InstanceAction {
+    /// 按钮展示名。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Start => "启动",
+            Self::Stop => "关闭",
+            Self::Uninstall => "卸载",
+            Self::Delete => "删除",
+        }
+    }
+
+    /// 启停动作期间界面应展示的过渡态。
+    pub fn transitional_status(self) -> ServiceStatus {
+        match self {
+            Self::Start => ServiceStatus::Starting,
+            Self::Stop => ServiceStatus::Stopping,
+            Self::Uninstall | Self::Delete => ServiceStatus::Unknown,
+        }
+    }
+
+    /// 是否属于需要轮询收敛的启停动作。
+    pub fn is_transition(self) -> bool {
+        matches!(self, Self::Start | Self::Stop)
+    }
+}
+
+/// 命令执行结果：start/stop 为 fire-and-forget（只记 spawn 成败）；
+/// uninstall 仍走阻塞封装，带回命令输出与退出码。
+#[derive(Debug)]
+pub enum ActionOutcome {
+    Detached(bool),
+    Blocked(crate::core::command::CommandOutput),
+}

@@ -11,20 +11,19 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
-    scroll::ScrollableElement,
     spinner::Spinner,
     status_bar::StatusBar,
-    tag::Tag,
+    table::{DataTable, TableState},
     v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Subscription, Window, div, px};
 
 use crate::core::elevation::is_elevated;
-use crate::core::command::CommandOutput;
 use crate::plugins::nacos::config_service::NacosConfig;
-use crate::plugins::nacos::models::{NacosInstance, ServiceStatus};
+use crate::plugins::nacos::models::{ActionOutcome, InstanceAction, NacosInstance, ServiceStatus};
 use crate::plugins::nacos::service::NacosService;
+use crate::plugins::nacos::table::NacosTableDelegate;
 
 /// 状态栏消息语气。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,16 +54,17 @@ const ADMIN_REQUIRED_MSG: &str = "请以管理员身份运行本应用后再操�
 pub struct NacosPanel {
     cfg: NacosConfig,
     service: NacosService,
-    instances: Vec<NacosInstance>,
-    selected: Option<usize>,
+    pub(super) instances: Vec<NacosInstance>,
     /// 整表扫描 / 部署进行中（仅用于命令栏与空态提示，不再锁行按钮）。
-    busy: bool,
+    pub(super) busy: bool,
     /// 部署阶段标记（`__deploy__`）。
-    pending: Option<String>,
+    pub(super) pending: Option<String>,
     /// 单行进行中的操作（服务 id + 动作）；启动 / 关闭期间承载过渡态，卸载 / 删除期间承载短时行锁。
-    row_action: Option<(String, InstanceAction)>,
+    pub(super) row_action: Option<(String, InstanceAction)>,
     /// 已选择的离线 nacos zip 包。
     picked_zip: Option<PathBuf>,
+    /// 表格状态（DataTable 管理行渲染、选中与滚动）。
+    table_state: Entity<TableState<NacosTableDelegate>>,
     /// 鉴权三项输入框（模块内配置，落 `app_prefs` 的 `nacos.auth.*` 键）。
     auth_key_input: Entity<InputState>,
     auth_value_input: Entity<InputState>,
@@ -78,15 +78,12 @@ impl NacosPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let cfg = NacosConfig::load();
 
-        let auth_key_input = cx.new(|cx| {
-            InputState::new(window, cx).default_value(cfg.auth_identity_key.clone())
-        });
-        let auth_value_input = cx.new(|cx| {
-            InputState::new(window, cx).default_value(cfg.auth_identity_value.clone())
-        });
-        let auth_secret_input = cx.new(|cx| {
-            InputState::new(window, cx).default_value(cfg.auth_token_secret.clone())
-        });
+        let auth_key_input =
+            cx.new(|cx| InputState::new(window, cx).default_value(cfg.auth_identity_key.clone()));
+        let auth_value_input =
+            cx.new(|cx| InputState::new(window, cx).default_value(cfg.auth_identity_value.clone()));
+        let auth_secret_input =
+            cx.new(|cx| InputState::new(window, cx).default_value(cfg.auth_token_secret.clone()));
 
         let auth_events = vec![
             cx.subscribe_in(
@@ -118,15 +115,25 @@ impl NacosPanel {
             ),
         ];
 
+        let panel_entity = cx.entity();
+        let table_state = cx.new(|cx| {
+            TableState::new(
+                NacosTableDelegate::new(panel_entity.downgrade()),
+                window,
+                cx,
+            )
+            .row_selectable(true)
+        });
+
         let mut this = Self {
             cfg,
             service: NacosService::default(),
             instances: Vec::new(),
-            selected: None,
             busy: false,
             pending: None,
             row_action: None,
             picked_zip: None,
+            table_state,
             auth_key_input,
             auth_value_input,
             auth_secret_input,
@@ -164,12 +171,7 @@ impl NacosPanel {
                 .spawn(async move { service.list_instances(&cfg) })
                 .await;
             let updated = this.update(cx, |this, cx| {
-                this.instances = instances;
-                this.selected = match this.selected {
-                    Some(idx) if idx < this.instances.len() => Some(idx),
-                    Some(_) => this.instances.len().checked_sub(1),
-                    None => (!this.instances.is_empty()).then_some(0),
-                };
+                this.instances = instances.clone();
                 // 刷新整表时若启停动作仍在进行，以本地过渡态覆盖实时快照，
                 // 避免旧状态提前放开按钮或与动作轮询互相打架。
                 if let Some((id, action)) = this.row_action.clone() {
@@ -182,6 +184,10 @@ impl NacosPanel {
                     format!("共 {} 个 Nacos 实例", this.instances.len()),
                     StatusTone::Info,
                 );
+                // 通知 DataTable 重新渲染；行数据由 delegate 通过 WeakEntity 回读 NacosPanel。
+                let _ = this.table_state.update(cx, |table, cx| {
+                    table.refresh(cx);
+                });
                 cx.notify();
             });
             if updated.is_err() {
@@ -257,7 +263,10 @@ impl NacosPanel {
                 match result {
                     Ok(instance) => {
                         this.set_status(
-                            format!("已部署 Nacos {}（{}）", instance.version, instance.service_id),
+                            format!(
+                                "已部署 Nacos {}（{}）",
+                                instance.version, instance.service_id
+                            ),
                             StatusTone::Success,
                         );
                         this.refresh(cx);
@@ -279,14 +288,18 @@ impl NacosPanel {
     ///
     /// 启动 / 关闭先置本地过渡态，命令成功后立即跑第一轮 status；未到终态再按
     /// 2s 间隔轮询，上限 30s。卸载不轮询，命令结束后整表刷新。
-    fn run_action(&mut self, idx: usize, action: InstanceAction, cx: &mut Context<Self>) {
+    pub(super) fn run_action(&mut self, idx: usize, action: InstanceAction, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
         let Some(instance) = self.instances.get(idx).cloned() else {
             return;
         };
-        if self.row_action.as_ref().is_some_and(|(id, _)| id == &instance.service_id) {
+        if self
+            .row_action
+            .as_ref()
+            .is_some_and(|(id, _)| id == &instance.service_id)
+        {
             return;
         }
         if instance.xml_path.trim().is_empty() {
@@ -526,14 +539,18 @@ impl NacosPanel {
     }
 
     /// 删除实例：先尽力卸载服务，再移除本地目录与 xml。
-    fn delete_instance(&mut self, idx: usize, cx: &mut Context<Self>) {
+    pub(super) fn delete_instance(&mut self, idx: usize, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
         let Some(instance) = self.instances.get(idx).cloned() else {
             return;
         };
-        if self.row_action.as_ref().is_some_and(|(id, _)| id == &instance.service_id) {
+        if self
+            .row_action
+            .as_ref()
+            .is_some_and(|(id, _)| id == &instance.service_id)
+        {
             return;
         }
         if !is_elevated() {
@@ -580,55 +597,6 @@ impl NacosPanel {
             inst.status_detail = detail;
         }
     }
-
-    fn select_instance(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if idx >= self.instances.len() {
-            return;
-        }
-        self.selected = Some(idx);
-        cx.notify();
-    }
-}
-
-/// 实例生命周期操作。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum InstanceAction {
-    Start,
-    Stop,
-    Uninstall,
-    Delete,
-}
-
-/// 命令执行结果：start/stop 为 fire-and-forget（只记 spawn 成败）；
-/// uninstall 仍走阻塞封装，带回命令输出与退出码。
-enum ActionOutcome {
-    Detached(bool),
-    Blocked(CommandOutput),
-}
-
-impl InstanceAction {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Start => "启动",
-            Self::Stop => "关闭",
-            Self::Uninstall => "卸载",
-            Self::Delete => "删除",
-        }
-    }
-
-    /// 启停动作期间界面应展示的过渡态。
-    fn transitional_status(self) -> ServiceStatus {
-        match self {
-            Self::Start => ServiceStatus::Starting,
-            Self::Stop => ServiceStatus::Stopping,
-            Self::Uninstall | Self::Delete => ServiceStatus::Unknown,
-        }
-    }
-
-    /// 是否属于需要轮询收敛的启停动作。
-    fn is_transition(self) -> bool {
-        matches!(self, Self::Start | Self::Stop)
-    }
 }
 
 impl Render for NacosPanel {
@@ -653,7 +621,11 @@ impl NacosPanel {
         let picked_label = self
             .picked_zip
             .as_ref()
-            .and_then(|path| path.file_name().and_then(|n| n.to_str()).map(str::to_string))
+            .and_then(|path| {
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string)
+            })
             .unwrap_or_else(|| "选择 nacos zip 离线包".to_string());
 
         h_flex()
@@ -703,192 +675,28 @@ impl NacosPanel {
             .into_any_element()
     }
 
-    /// 实例列表：版本、服务 id、状态、目录与生命周期操作。
+    /// 实例列表：版本、服务 id、状态、目录与生命周期操作（DataTable）。
     fn render_instance_pane(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut rows: Vec<AnyElement> = Vec::new();
-        let mut empty_text: Option<&str> = None;
-
-        if self.busy {
-            empty_text = Some("正在读取 Nacos 实例…");
-        } else if self.instances.is_empty() {
-            empty_text = Some("尚未部署 Nacos 实例，选择离线包后点击「部署」");
-        } else {
-            for (idx, instance) in self.instances.iter().enumerate() {
-                rows.push(self.render_instance_row(idx, instance, cx).into_any_element());
-            }
-        }
-
-        if let Some(text) = empty_text {
-            rows.push(
-                div()
-                    .p_3()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(text)
-                    .into_any_element(),
-            );
-        }
-
         v_flex()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
             .gap_0()
-            .child(self.render_table_header(cx))
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .id("nacos-list")
-                    .overflow_y_scrollbar()
-                    .children(rows),
+                DataTable::new(&self.table_state)
+                .stripe(true)
+                .bordered(true),
             )
+            .when(self.instances.is_empty(),  | this|{
+                this.child(
+                    div()
+                        .p_3()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("尚未部署 Nacos 实例，选择离线包后点击「部署」"),
+                )
+            })
             .into_any_element()
-    }
-
-    fn render_table_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
-            .gap_2()
-            .px_2()
-            .py_0p5()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(div().w(px(110.)).child("版本"))
-            .child(div().w(px(160.)).child("服务 id"))
-            .child(div().w(px(80.)).child("状态"))
-            .child(div().flex_1().child("部署目录"))
-            .child(div().w(px(220.)).child("操作"))
-            .into_any_element()
-    }
-
-    fn render_instance_row(
-        &self,
-        idx: usize,
-        instance: &NacosInstance,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let selected = self.selected == Some(idx);
-        let row_busy = self
-            .row_action
-            .as_ref()
-            .is_some_and(|(id, _)| id == &instance.service_id);
-        let start_disabled = start_disabled(row_busy, instance.status);
-        let stop_disabled = stop_disabled(row_busy, instance.status);
-        let row_action_disabled = row_action_disabled(row_busy, instance.status);
-
-        h_flex()
-            .id(("nacos", idx))
-            .gap_2()
-            .px_2()
-            .py_1p5()
-            .items_center()
-            .rounded_md()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .when(selected, |this| this.bg(cx.theme().accent.opacity(0.12)))
-            .on_click(cx.listener(move |this, _, _, cx| this.select_instance(idx, cx)))
-            .child(
-                div()
-                    .w(px(110.))
-                    .child(instance.version.clone()),
-            )
-            .child(
-                div()
-                    .w(px(160.))
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(instance.service_id.clone()),
-            )
-            .child(div().w(px(80.)).child(self.render_status_tag(instance.status, cx)))
-            .child(
-                div()
-                    .flex_1()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(instance.install_dir.clone()),
-            )
-            .child(
-                div()
-                    .w(px(220.))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        Button::new(("row-start", idx))
-                            .ghost()
-                            .xsmall()
-                            .label("启动")
-                            .disabled(start_disabled)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.run_action(idx, InstanceAction::Start, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(("row-stop", idx))
-                            .ghost()
-                            .xsmall()
-                            .label("关闭")
-                            .disabled(stop_disabled)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.run_action(idx, InstanceAction::Stop, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(("row-uninstall", idx))
-                            .ghost()
-                            .xsmall()
-                            .label("卸载")
-                            .disabled(row_action_disabled)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.run_action(idx, InstanceAction::Uninstall, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(("row-delete", idx))
-                            .danger()
-                            .xsmall()
-                            .label("删除")
-                            .disabled(row_action_disabled)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.delete_instance(idx, cx);
-                            })),
-                    ),
-            )
-    }
-
-    fn render_status_tag(&self, status: ServiceStatus, cx: &mut Context<Self>) -> AnyElement {
-        match status {
-            ServiceStatus::Running => Tag::custom(
-                cx.theme().success.opacity(0.15),
-                cx.theme().success,
-                cx.theme().success,
-            )
-            .child(div().child(status.label()))
-            .into_any_element(),
-            ServiceStatus::Starting | ServiceStatus::Stopping => Tag::custom(
-                cx.theme().accent.opacity(0.15),
-                cx.theme().accent,
-                cx.theme().accent,
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(Spinner::new().xsmall().color(cx.theme().accent))
-                    .child(div().child(status.label())),
-            )
-            .into_any_element(),
-            ServiceStatus::Stopped => Tag::secondary()
-                .child(div().child(status.label()))
-                .into_any_element(),
-            ServiceStatus::Unknown => Tag::custom(
-                cx.theme().warning.opacity(0.15),
-                cx.theme().warning,
-                cx.theme().warning,
-            )
-            .child(div().child(status.label()))
-            .into_any_element(),
-        }
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -909,9 +717,10 @@ impl NacosPanel {
                         h_flex()
                             .items_center()
                             .gap_2()
-                            .when(self.busy || self.pending.is_some() || self.row_action.is_some(), |this| {
-                                this.child(Spinner::new().xsmall())
-                            })
+                            .when(
+                                self.busy || self.pending.is_some() || self.row_action.is_some(),
+                                |this| this.child(Spinner::new().xsmall()),
+                            )
                             .child(
                                 div()
                                     .text_xs()
@@ -982,29 +791,6 @@ fn display_status_during_action(
     }
 }
 
-/// 启动按钮禁用：本行进行中，或服务已运行 / 处于启停过渡态。
-fn start_disabled(row_busy: bool, status: ServiceStatus) -> bool {
-    row_busy
-        || matches!(
-            status,
-            ServiceStatus::Running | ServiceStatus::Starting | ServiceStatus::Stopping
-        )
-}
-
-/// 关闭按钮禁用：本行进行中，或服务已停止 / 处于启停过渡态。
-fn stop_disabled(row_busy: bool, status: ServiceStatus) -> bool {
-    row_busy
-        || matches!(
-            status,
-            ServiceStatus::Stopped | ServiceStatus::Starting | ServiceStatus::Stopping
-        )
-}
-
-/// 卸载 / 删除按钮禁用：本行进行中，或处于启停过渡态。
-fn row_action_disabled(row_busy: bool, status: ServiceStatus) -> bool {
-    row_busy || matches!(status, ServiceStatus::Starting | ServiceStatus::Stopping)
-}
-
 /// 鉴权输入行：固定宽度标签 + 标准输入框。
 fn auth_field(label: &str, state: &Entity<InputState>) -> AnyElement {
     h_flex()
@@ -1018,9 +804,11 @@ fn auth_field(label: &str, state: &Entity<InputState>) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugins::nacos::table::{start_disabled, stop_disabled, row_action_disabled};
 
     #[test]
-    fn disabled_matrix_by_status() {        // 本行进行中：所有行按钮均禁用，与服务状态无关。
+    fn disabled_matrix_by_status() {
+        // 本行进行中：所有行按钮均禁用，与服务状态无关。
         for status in [
             ServiceStatus::Unknown,
             ServiceStatus::Running,
@@ -1058,11 +846,27 @@ mod tests {
 
     #[test]
     fn success_terminal_is_action_specific() {
-        assert!(is_success_terminal(InstanceAction::Start, ServiceStatus::Running));
-        assert!(!is_success_terminal(InstanceAction::Start, ServiceStatus::Stopped));
-        assert!(is_success_terminal(InstanceAction::Stop, ServiceStatus::Stopped));
-        assert!(!is_success_terminal(InstanceAction::Stop, ServiceStatus::Running));
-        for status in [ServiceStatus::Unknown, ServiceStatus::Starting, ServiceStatus::Stopping] {
+        assert!(is_success_terminal(
+            InstanceAction::Start,
+            ServiceStatus::Running
+        ));
+        assert!(!is_success_terminal(
+            InstanceAction::Start,
+            ServiceStatus::Stopped
+        ));
+        assert!(is_success_terminal(
+            InstanceAction::Stop,
+            ServiceStatus::Stopped
+        ));
+        assert!(!is_success_terminal(
+            InstanceAction::Stop,
+            ServiceStatus::Running
+        ));
+        for status in [
+            ServiceStatus::Unknown,
+            ServiceStatus::Starting,
+            ServiceStatus::Stopping,
+        ] {
             assert!(!is_success_terminal(InstanceAction::Start, status));
             assert!(!is_success_terminal(InstanceAction::Stop, status));
         }
@@ -1152,7 +956,12 @@ mod tests {
                     GRACE_PERIOD + Duration::from_secs(1),
                     POLL_TIMEOUT
                 ));
-                assert!(!should_continue_polling(action, transient, POLL_TIMEOUT, POLL_TIMEOUT));
+                assert!(!should_continue_polling(
+                    action,
+                    transient,
+                    POLL_TIMEOUT,
+                    POLL_TIMEOUT
+                ));
             }
         }
         assert!(GRACE_PERIOD < POLL_TIMEOUT);

@@ -21,6 +21,7 @@ use gpui_kit::component::{
     scroll::ScrollableElement,
     spinner::Spinner,
     status_bar::StatusBar,
+    table::{DataTable, TableState},
     v_flex,
 };
 use gpui_kit::prelude::*;
@@ -32,6 +33,7 @@ use crate::plugins::pip::detail::PackageDetailPanel;
 use crate::plugins::pip::env_service::PythonEnvService;
 use crate::plugins::pip::models::{PackageRow, PythonEnvironment};
 use crate::plugins::pip::package_service::{EnvInspect, PipPackageService};
+use crate::plugins::pip::table::{PackageTableDelegate, same_path};
 
 /// 状态栏消息的语气，决定文字颜色。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,16 +58,16 @@ pub struct PipPanel {
     package_service: PipPackageService,
     envs: Vec<PythonEnvironment>,
     selected_env: Option<usize>,
-    packages: Vec<PackageRow>,
+    pub(super) packages: Vec<PackageRow>,
     selected_package: Option<usize>,
     /// 已安装包扫描进行中（阻塞性较强的第一步）。
-    busy: bool,
+    pub(super) busy: bool,
     /// 最新版本核对进行中（后台第二阶段，不阻塞已安装列表）。
-    outdated_busy: bool,
+    pub(super) outdated_busy: bool,
     /// 正在升级的包名，仅该行进入忙碌态；不阻塞整表。
-    upgrading: Option<String>,
+    pub(super) upgrading: Option<String>,
     /// 正在安装 / 卸载的包名或规格，仅对应行与操作按钮进入忙碌态；不阻塞整表。
-    installing: Option<String>,
+    pub(super) installing: Option<String>,
     status: String,
     status_tone: StatusTone,
     /// 安装弹窗：包名输入框。
@@ -91,6 +93,8 @@ pub struct PipPanel {
     info: Option<EnvInspect>,
     info_uv: String,
     info_error: Option<String>,
+    /// 包列表表格状态（DataTable 管理行渲染、选中与滚动）。
+    table_state: Entity<TableState<PackageTableDelegate>>,
 }
 
 impl PipPanel {
@@ -119,6 +123,16 @@ impl PipPanel {
                     cx.notify();
                 }
             });
+
+        let panel_entity = cx.entity();
+        let table_state = cx.new(|cx| {
+            TableState::new(
+                PackageTableDelegate::new(panel_entity.downgrade()),
+                window,
+                cx,
+            )
+            .row_selectable(true)
+        });
 
         let mut this = Self {
             env_service,
@@ -149,6 +163,7 @@ impl PipPanel {
             info: None,
             info_uv: String::new(),
             info_error: None,
+            table_state,
         };
         this.refresh_envs(cx);
         this
@@ -353,6 +368,9 @@ impl PipPanel {
                     }
                 }
                 this.busy = false;
+                let _ = this.table_state.update(cx, |table, cx| {
+                    table.refresh(cx);
+                });
                 cx.notify();
             });
         })
@@ -399,6 +417,9 @@ impl PipPanel {
                         );
                     }
                 }
+                let _ = this.table_state.update(cx, |table, cx| {
+                    table.refresh(cx);
+                });
                 cx.notify();
             });
         })
@@ -717,6 +738,37 @@ impl PipPanel {
         .detach();
     }
 
+    /// 按索引升级包：供 DataTable 行按钮回调。
+    pub(super) fn upgrade_package_at(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let Some(env) = self.current_env().cloned() else {
+            self.set_status("请先选择环境", StatusTone::Info);
+            cx.notify();
+            return;
+        };
+        let Some(pkg) = self.packages.get(idx).cloned() else {
+            return;
+        };
+        self.upgrade_package(&env.python_path, &env.manager, &pkg, cx);
+    }
+
+    /// 按索引打开包详情：供 DataTable 行按钮回调。
+    pub(super) fn open_detail_at(
+        &mut self,
+        window: &mut Window,
+        idx: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(env) = self.current_env().cloned() else {
+            self.set_status("请先选择环境", StatusTone::Info);
+            cx.notify();
+            return;
+        };
+        let Some(row) = self.packages.get(idx).cloned() else {
+            return;
+        };
+        self.open_detail_dialog(window, cx, env, row);
+    }
+
     /// 卸载当前选中的包。
     fn uninstall_package(&mut self, cx: &mut Context<Self>) {
         let Some(pkg) = self
@@ -764,13 +816,13 @@ impl PipPanel {
         .detach();
     }
 
-    fn select_package(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if idx >= self.packages.len() {
-            return;
-        }
-        self.selected_package = Some(idx);
-        cx.notify();
-    }
+    // fn select_package(&mut self, idx: usize, cx: &mut Context<Self>) {
+    //     if idx >= self.packages.len() {
+    //         return;
+    //     }
+    //     self.selected_package = Some(idx);
+    //     cx.notify();
+    // }
 
     /// 后台保存 uv 源配置：文件读写在后台执行，结果回到 UI 线程写状态。
     fn apply_uv_config(&mut self, config: UvIndexConfig, cx: &mut Context<Self>) {
@@ -1431,209 +1483,33 @@ impl PipPanel {
             )
     }
 
+    /// 包列表表格：使用 DataTable 渲染，查询过滤由 delegate 的行数据决定。
     fn render_package_table(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let query = self.query_input.read(cx).value().trim().to_lowercase();
-
-        let mut rows: Vec<AnyElement> = Vec::new();
-        let mut empty_text: Option<&str> = None;
-
-        if self.selected_env.is_none() {
-            empty_text = Some("请先选择环境");
+        let empty_text = if self.selected_env.is_none() {
+            "请先选择环境"
         } else if self.busy {
-            empty_text = Some("正在读取已安装包…");
+            ""
         } else if self.packages.is_empty() {
-            empty_text = Some("该环境没有已安装的包");
-        } else if query.is_empty() {
-            for (idx, pkg) in self.packages.iter().enumerate() {
-                rows.push(self.render_package_row(idx, pkg, cx).into_any_element());
-            }
+            "该环境没有已安装的包"
         } else {
-            for (idx, pkg) in self.packages.iter().enumerate() {
-                if pkg.name.to_lowercase().contains(&query) {
-                    rows.push(self.render_package_row(idx, pkg, cx).into_any_element());
-                }
-            }
-            if rows.is_empty() {
-                empty_text = Some("没有匹配搜索的包");
-            }
-        }
-
-        if let Some(text) = empty_text {
-            rows.push(
-                div()
-                    .p_3()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(text)
-                    .into_any_element(),
-            );
-        }
+            ""
+        };
 
         v_flex()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
             .gap_0()
-            .child(self.render_table_header(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .id("pkg-list")
-                    .overflow_y_scrollbar()
-                    .children(rows),
-            )
-    }
-
-    fn render_table_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .gap_2()
-            .px_2()
-            .py_0p5()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(div().w(px(220.)).child("名称"))
-            .child(div().w(px(90.)).child("版本"))
-            .child(div().w(px(100.)).child("最新版本"))
-            .child(div().flex_1().child("位置"))
-            .child(div().w(px(80.)).child("状态"))
-            .child(div().w(px(130.)).child("操作"))
-    }
-
-    fn render_package_row(
-        &self,
-        idx: usize,
-        pkg: &PackageRow,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let selected = self.selected_package == Some(idx);
-        let upgradable = pkg.upgradable();
-        let latest = pkg.latest_version.clone().unwrap_or_else(|| "—".into());
-        let location = pkg.location.clone().unwrap_or_else(|| "—".into());
-        let upgrading_row = self
-            .upgrading
-            .as_deref()
-            .map(|name| same_path(name, &pkg.name))
-            .unwrap_or(false);
-        let uninstalling_row = self
-            .installing
-            .as_deref()
-            .map(|name| same_path(name, &pkg.name))
-            .unwrap_or(false);
-        let row_busy = upgrading_row || uninstalling_row;
-        let row_status = if upgrading_row {
-            Some("升级中")
-        } else if uninstalling_row {
-            Some("卸载中")
-        } else {
-            None
-        };
-
-        h_flex()
-            .id(("pkg", idx))
-            .gap_2()
-            .px_2()
-            .py_1p5()
-            .items_center()
-            .rounded_md()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .when(selected, |this| this.bg(cx.theme().accent.opacity(0.12)))
-            .on_click(cx.listener(move |this, _, _, cx| this.select_package(idx, cx)))
-            .child(div().w(px(220.)).text_sm().child(pkg.name.clone()))
-            .child(
-                div()
-                    .w(px(90.))
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(pkg.version.clone()),
-            )
-            .child(div().w(px(100.)).text_xs().child(latest))
-            .child(
-                div()
-                    .flex_1()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(location),
-            )
-            .child(
-                div().w(px(80.)).child(match row_status {
-                    Some(text) => div()
+            .child(DataTable::new(&self.table_state).stripe(true).bordered(true))
+            .when(!empty_text.is_empty(), |this| {
+                this.child(
+                    div()
+                        .p_3()
                         .text_xs()
-                        .text_color(cx.theme().accent)
-                        .child(text)
-                        .into_any_element(),
-                    None => self.render_status(pkg, cx),
-                }),
-            )
-            .child(
-                div()
-                    .w(px(130.))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        Button::new(("row-upgrade", idx))
-                            .ghost()
-                            .xsmall()
-                            .label(if upgrading_row { "升级中" } else { "升级" })
-                            .disabled(!upgradable || row_busy || self.busy)
-                            .when(row_busy, |this| this.child(Spinner::new().xsmall()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_package(idx, cx);
-                                let Some(env) = this.current_env().cloned() else {
-                                    return;
-                                };
-                                let Some(row) = this.packages.get(idx).cloned() else {
-                                    return;
-                                };
-                                this.upgrade_package(&env.python_path, &env.manager, &row, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(("row-detail", idx))
-                            .ghost()
-                            .xsmall()
-                            .label("详情")
-                            .disabled(row_busy || self.busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select_package(idx, cx);
-                                let Some(env) = this.current_env().cloned() else {
-                                    return;
-                                };
-                                let Some(row) = this.packages.get(idx).cloned() else {
-                                    return;
-                                };
-                                this.open_detail_dialog(window, cx, env, row);
-                            })),
-                    ),
-            )
-    }
-
-    fn render_status(&self, pkg: &PackageRow, cx: &mut Context<Self>) -> AnyElement {
-        let upgradable = pkg.upgradable();
-        if upgradable {
-            h_flex()
-                .items_center()
-                .gap_1()
-                .text_xs()
-                .text_color(cx.theme().warning)
-                .child(div().w_2().h_2().rounded_full().bg(cx.theme().warning))
-                .child("可升级")
-                .into_any_element()
-        } else if pkg.latest_version.is_none() && self.outdated_busy {
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("核对中…")
-                .into_any_element()
-        } else {
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("最新")
-                .into_any_element()
-        }
+                        .text_color(cx.theme().muted_foreground)
+                        .child(empty_text),
+                )
+            })
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1643,8 +1519,6 @@ impl PipPanel {
             StatusTone::Working => cx.theme().accent,
             StatusTone::Info => cx.theme().muted_foreground,
         };
-        // 底部栏需要显式高度并禁止收缩：本布局引擎中自适应高度的 flex 子项会被压缩到 0，
-        // 参考 GPUI 自带的 BottomBarDemo（h(40) + size_full）。
         div().h(px(28.)).flex_shrink_0().child(
             StatusBar::new()
                 .size_full()
@@ -1675,14 +1549,6 @@ impl PipPanel {
                         .child(div().child(format!("包 {}", self.packages.len()))),
                 ),
         )
-    }
-}
-
-fn same_path(a: &str, b: &str) -> bool {
-    if cfg!(windows) {
-        a.eq_ignore_ascii_case(b)
-    } else {
-        a == b
     }
 }
 

@@ -60,9 +60,8 @@ impl JdkPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let service = JdkService::default();
         let installs = service.list_installs();
-        let sha_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("可选：本地 zip 的 SHA-256 校验值")
-        });
+        let sha_input = cx
+            .new(|cx| InputState::new(window, cx).placeholder("可选：本地 zip 的 SHA-256 校验值"));
 
         let mut this = Self {
             service,
@@ -167,7 +166,10 @@ impl JdkPanel {
                     Err(err) => {
                         this.releases.clear();
                         this.catalog_error = Some(err.clone());
-                        this.set_status(format!("获取 JDK {major} 目录失败：{err}"), StatusTone::Warning);
+                        this.set_status(
+                            format!("获取 JDK {major} 目录失败：{err}"),
+                            StatusTone::Warning,
+                        );
                     }
                 }
                 cx.notify();
@@ -184,7 +186,10 @@ impl JdkPanel {
         if let Some(path) = picked {
             self.picked_zip = Some(path.clone());
             self.set_status(
-                format!("已选择 {}，可填 SHA-256 后点「安装本地 zip」", path.display()),
+                format!(
+                    "已选择 {}，可填 SHA-256 后点「安装本地 zip」",
+                    path.display()
+                ),
                 StatusTone::Info,
             );
             cx.notify();
@@ -242,7 +247,11 @@ impl JdkPanel {
                     Ok(install) => {
                         this.refresh_installs();
                         this.set_status(
-                            format!("安装完成：{} → {}", install.display_name(), install.java_home),
+                            format!(
+                                "安装完成：{} → {}",
+                                install.display_name(),
+                                install.java_home
+                            ),
                             StatusTone::Success,
                         );
                     }
@@ -267,7 +276,10 @@ impl JdkPanel {
         };
         let sha256 = self.sha_input.read(cx).value().trim().to_ascii_lowercase();
         if !sha256.is_empty() && !feed::is_sha256_hex(&sha256) {
-            self.set_status("SHA-256 需为 64 位十六进制；留空则跳过校验", StatusTone::Warning);
+            self.set_status(
+                "SHA-256 需为 64 位十六进制；留空则跳过校验",
+                StatusTone::Warning,
+            );
             cx.notify();
             return;
         }
@@ -347,7 +359,10 @@ impl JdkPanel {
 
     fn apply_to_nacos(&mut self, cx: &mut Context<Self>) {
         match self.service.apply_default_to_service_config() {
-            Ok(home) => self.set_status(format!("已将默认 JAVA_HOME 应用到 Nacos：{home}"), StatusTone::Success),
+            Ok(home) => self.set_status(
+                format!("已将默认 JAVA_HOME 应用到 Nacos：{home}"),
+                StatusTone::Success,
+            ),
             Err(err) => self.set_status(format!("应用失败：{err}"), StatusTone::Warning),
         }
         cx.notify();
@@ -480,7 +495,11 @@ impl JdkPanel {
         let visible: Vec<u32> = if self.majors_expanded {
             self.majors.clone()
         } else {
-            self.majors.iter().copied().filter(|&m| m >= MIN_MAJOR).collect()
+            self.majors
+                .iter()
+                .copied()
+                .filter(|&m| m >= MIN_MAJOR)
+                .collect()
         };
         let old_count = self.majors.iter().filter(|&&m| m < MIN_MAJOR).count();
 
@@ -494,9 +513,7 @@ impl JdkPanel {
                     .label(format!("{major}"))
                     .when(active, |b| b.primary())
                     .disabled(busy || self.catalog_loading)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_major(major, cx)
-                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_major(major, cx)))
                     .into_any_element()
             })
             .collect();
@@ -512,9 +529,7 @@ impl JdkPanel {
                     .xsmall()
                     .label(label)
                     .disabled(self.catalog_loading)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_majors_expanded(cx)
-                    }))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_majors_expanded(cx)))
                     .into_any_element(),
             );
         }
@@ -569,20 +584,24 @@ impl JdkPanel {
             ];
         }
         if let Some(err) = &self.catalog_error {
-            return vec![div()
-                .py_1p5()
-                .text_xs()
-                .text_color(cx.theme().warning)
-                .child(format!("{err}（仍可从本地 zip 安装）"))
-                .into_any_element()];
+            return vec![
+                div()
+                    .py_1p5()
+                    .text_xs()
+                    .text_color(cx.theme().warning)
+                    .child(format!("{err}（仍可从本地 zip 安装）"))
+                    .into_any_element(),
+            ];
         }
         if self.releases.is_empty() {
-            return vec![div()
-                .py_1p5()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("暂无可安装版本")
-                .into_any_element()];
+            return vec![
+                div()
+                    .py_1p5()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("暂无可安装版本")
+                    .into_any_element(),
+            ];
         }
         self.releases
             .iter()
@@ -613,16 +632,18 @@ impl JdkPanel {
                             .text_color(cx.theme().muted_foreground)
                             .child(sha),
                     )
-                    .child(div().w(px(80.)).child(
-                        Button::new(("jdk-install", idx))
-                            .outline()
-                            .xsmall()
-                            .label(if installing { "安装中" } else { "安装" })
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.install_release(release_for_click.clone(), cx)
-                            })),
-                    ))
+                    .child(
+                        div().w(px(80.)).child(
+                            Button::new(("jdk-install", idx))
+                                .outline()
+                                .xsmall()
+                                .label(if installing { "安装中" } else { "安装" })
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.install_release(release_for_click.clone(), cx)
+                                })),
+                        ),
+                    )
                     .into_any_element()
             })
             .collect()
@@ -635,9 +656,9 @@ impl JdkPanel {
             .title("已安装 / 已导入的 JDK")
             .trailing(
                 Button::new("jdk-apply-nacos")
-                    .ghost()
-                    .xsmall()
-                    .label("默认 JDK 应用到 Nacos")
+                    .outline()
+                    .small()
+                    .label("默认JDK应用到系统")
                     .disabled(self.installs.is_empty())
                     .on_click(cx.listener(|this, _, _, cx| this.apply_to_nacos(cx))),
             )
@@ -664,12 +685,14 @@ impl JdkPanel {
 
     fn render_installed_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if self.installs.is_empty() {
-            return vec![div()
-                .py_2()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("尚未安装 JDK：从上方在线版本安装、选择本地 zip，或导入本机已有 JDK")
-                .into_any_element()];
+            return vec![
+                div()
+                    .py_2()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("尚未安装 JDK：从上方在线版本安装、选择本地 zip，或导入本机已有 JDK")
+                    .into_any_element(),
+            ];
         }
         self.installs
             .iter()
@@ -694,20 +717,16 @@ impl JdkPanel {
                         cx.notify();
                     }))
                     .child(div().w(px(210.)).text_xs().child(install.display_name()))
-                    .child(
-                        div().w(px(90.)).child(
-                            if install.managed {
-                                Tag::custom(
-                                    cx.theme().accent.opacity(0.15),
-                                    cx.theme().accent,
-                                    cx.theme().accent,
-                                )
-                                .child(div().child(install.vendor.clone()))
-                            } else {
-                                Tag::secondary().child(div().child(install.vendor.clone()))
-                            },
-                        ),
-                    )
+                    .child(div().w(px(90.)).child(if install.managed {
+                        Tag::custom(
+                            cx.theme().accent.opacity(0.15),
+                            cx.theme().accent,
+                            cx.theme().accent,
+                        )
+                        .child(div().child(install.vendor.clone()))
+                    } else {
+                        Tag::secondary().child(div().child(install.vendor.clone()))
+                    }))
                     .child(
                         div()
                             .flex_1()
@@ -722,22 +741,28 @@ impl JdkPanel {
                             .items_center()
                             .gap_1()
                             .when(install.is_default, |this| {
-                                this.child(Tag::custom(
-                                    cx.theme().success.opacity(0.15),
-                                    cx.theme().success,
-                                    cx.theme().success,
-                                ).child(div().child("默认")))
+                                this.child(
+                                    Tag::custom(
+                                        cx.theme().success.opacity(0.15),
+                                        cx.theme().success,
+                                        cx.theme().success,
+                                    )
+                                    .child(div().child("默认")),
+                                )
                             })
-                            .child(
-                                Button::new(("jdk-set-default", idx))
-                                    .ghost()
-                                    .xsmall()
-                                    .label("设为默认")
-                                    .disabled(busy || install.is_default)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.set_default(&id_default, cx)
-                                    })),
-                            )
+                            .when(!install.is_default, |this| {
+                                this.child(
+                                    Button::new(("jdk-set-default", idx))
+                                        .ghost()
+                                        .xsmall()
+                                        .label("设为默认")
+                                        .disabled(busy || install.is_default)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_default(&id_default, cx)
+                                        })),
+                                )
+                            })
+                            .child(div().flex_1())
                             .child(
                                 Button::new(("jdk-uninstall", idx))
                                     .danger()

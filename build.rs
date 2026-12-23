@@ -58,9 +58,7 @@ fn main() {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
-        let res_abs = res_file
-            .canonicalize()
-            .expect("app.res 路径解析失败");
+        let res_abs = res_file.canonicalize().expect("app.res 路径解析失败");
         println!("cargo:rustc-link-arg={}", res_abs.display());
     }
 }

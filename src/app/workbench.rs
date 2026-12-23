@@ -578,7 +578,7 @@ impl Workbench {
 
         let settings = Settings::new("envtoys-settings")
             .searchable(false)
-            .sidebar_width(px(220.))
+            .sidebar_width(px(160.))
             .page(
                 SettingPage::new("外观")
                     .description("主题模式与强调配色；偏好保存到本地数据库。")

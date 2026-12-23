@@ -337,7 +337,7 @@ pub(crate) fn generate_xml(cfg: &NacosConfig, version: &str, install_dir: &Path)
             "  <workingdirectory>{workdir}</workingdirectory>\n",
             "  <logpath>{logpath}</logpath>\n",
             "  <logmode>roll</logmode>\n",
-            "  <startmode>Automatic</startmode>\n",
+            "  <startmode>Manual</startmode>\n",
             "</service>"
         ),
         id = escape_xml(&service_id),
@@ -527,7 +527,7 @@ mod tests {
         assert!(xml.contains("<description>Nacos 服务</description>"));
         assert!(xml.contains("bin\\startup.cmd"));
         assert!(xml.contains("<arguments>-m standalone</arguments>"));
-        assert!(xml.contains("<startmode>Automatic</startmode>"));
+        assert!(xml.contains("<startmode>Manual</startmode>"));
         assert!(xml.contains("<logmode>roll</logmode>"));
         assert!(xml.contains("D:/Apps/nacos/nacos-server-3.3.1"));
         assert!(xml.contains(r"D:\Users\byteman\.jdks\jdk-21"));
