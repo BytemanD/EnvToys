@@ -73,6 +73,48 @@ pub fn strip_top_prefix<'a>(name: &'a str, top: &str) -> &'a str {
     }
 }
 
+/// 递归删除目录树（自底向上逐项删除）。
+///
+/// Windows 下 `fs::remove_dir_all` 依赖 POSIX 删除语义，在部分文件系统过滤驱动 /
+/// 杀软环境下会报 `os error 145（目录不是空的）` 并残留目录；这里改为逐项删除，
+/// 并对文件 / 目录删除做短暂重试，兼容句柄延迟释放。
+pub fn remove_dir_tree(path: &Path) -> std::io::Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    if path.is_dir() {
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let child = entry.path();
+            if entry.file_type()?.is_dir() {
+                remove_dir_tree(&child)?;
+            } else {
+                remove_with_retry(|| fs::remove_file(&child))?;
+            }
+        }
+        remove_with_retry(|| fs::remove_dir(path))
+    } else {
+        remove_with_retry(|| fs::remove_file(path))
+    }
+}
+
+/// 对可恢复的 Windows 删除错误（共享冲突 / 目录非空）做短暂重试。
+fn remove_with_retry(op: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut attempts = 0;
+    loop {
+        match op() {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if attempts < 9 && matches!(err.raw_os_error(), Some(5) | Some(32) | Some(145)) =>
+            {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 /// 校验 zip 条目相对路径：拒绝绝对路径与 `..` 穿越；返回安全的相对路径。
 pub fn sanitize_entry(name: &str) -> Result<PathBuf, String> {
     let cleaned = name.replace('\\', "/");

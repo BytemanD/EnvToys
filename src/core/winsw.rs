@@ -4,7 +4,7 @@
 //! 避免各插件重复实现 status 文本解析、XML 转义与启停轮询收敛。
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::core::command::{CommandOutput, run_command_text_status, run_command_with_timeout};
 
@@ -143,6 +143,216 @@ pub fn run_winsw(
 /// start/stop 的命令参数：附加 `--no-wait`，不等服务真正到位，终态交给面板轮询。
 pub fn action_args<'a>(cmd: &'a str, target: &'a str) -> Vec<&'a str> {
     vec![cmd, target, "--no-wait"]
+}
+
+/// 构造失败的命令结果，用于在未真正执行 WinSW 前就拒绝（如停止服务失败取消卸载）。
+pub fn failed_output(
+    program: &str,
+    cmd: &str,
+    target: &str,
+    message: impl Into<String>,
+) -> CommandOutput {
+    CommandOutput {
+        command: vec![program.to_string(), cmd.to_string(), target.to_string()],
+        exit_code: Some(-1),
+        stdout: String::new(),
+        stderr: message.into(),
+        timed_out: false,
+    }
+}
+
+/// 系统 SCM 中服务的查询结论。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScmState {
+    /// SCM 中不存在该服务（未注册 / 已卸载）。
+    NotInstalled,
+    Running,
+    Stopped,
+    /// 服务存在，但处于启停过渡态或其他状态。
+    Other,
+}
+
+/// 解析 `sc query <id>` 输出（兼容中英文 Windows 的退出码与文本）。
+pub fn parse_scm_state(
+    exit_code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+    timed_out: bool,
+) -> Option<ScmState> {
+    if timed_out {
+        return None;
+    }
+    let text = format!("{stdout}\n{stderr}");
+    let lower = text.to_lowercase();
+    if exit_code == Some(1060)
+        || lower.contains("1060")
+        || lower.contains("does not exist")
+        || lower.contains("not installed")
+        || text.contains("指定的服务未安装")
+        || text.contains("服务未安装")
+    {
+        return Some(ScmState::NotInstalled);
+    }
+    if exit_code != Some(0) {
+        return None;
+    }
+    if lower.contains("running") {
+        return Some(ScmState::Running);
+    }
+    if lower.contains("stopped") {
+        return Some(ScmState::Stopped);
+    }
+    Some(ScmState::Other)
+}
+
+fn query_scm_state(service_id: &str) -> Option<ScmState> {
+    let output = run_command_with_timeout("sc", &["query", service_id], &[], STATUS_TIMEOUT);
+    parse_scm_state(output.exit_code, &output.stdout, &output.stderr, output.timed_out)
+}
+
+fn join_detail(detail: &str, note: &str) -> String {
+    if detail.trim().is_empty() {
+        note.to_string()
+    } else {
+        format!("{detail}；{note}")
+    }
+}
+
+/// 对账探针：以 WinSW `status` 为主；输出无法识别（含 xml 丢失导致 status 报错）时
+/// 回退查询系统 SCM，判定服务是否已卸载以及运行 / 停止状态，避免界面长期停留在「未知」。
+pub fn probe_service_status(
+    winsw_exe: &str,
+    service_id: &str,
+    xml_path: &str,
+) -> (ServiceStatus, String) {
+    let output = run_winsw(winsw_exe, "status", xml_path, STATUS_TIMEOUT);
+    let (status, detail) = parse_status(&output);
+    if status != ServiceStatus::Unknown {
+        return (status, detail);
+    }
+    match query_scm_state(service_id) {
+        Some(ScmState::NotInstalled) => (
+            ServiceStatus::NotInstalled,
+            join_detail(&detail, "SCM: 服务未安装"),
+        ),
+        Some(ScmState::Running) => (ServiceStatus::Running, join_detail(&detail, "SCM: RUNNING")),
+        Some(ScmState::Stopped) => (ServiceStatus::Stopped, join_detail(&detail, "SCM: STOPPED")),
+        Some(ScmState::Other) | None => (ServiceStatus::Unknown, detail),
+    }
+}
+
+/// 构造成功的命令结果，用于幂等操作无需实际执行命令时直接返回成功。
+pub fn success_output(
+    program: &str,
+    cmd: &str,
+    target: &str,
+    message: impl Into<String>,
+) -> CommandOutput {
+    CommandOutput {
+        command: vec![program.to_string(), cmd.to_string(), target.to_string()],
+        exit_code: Some(0),
+        stdout: message.into(),
+        stderr: String::new(),
+        timed_out: false,
+    }
+}
+
+fn sc_command(args: &[&str], timeout: Duration) -> CommandOutput {
+    run_command_with_timeout("sc", args, &[], timeout)
+}
+
+/// `sc delete` 兜底移除系统服务注册：WinSW xml 缺失 / 卸载失败时仍能清理系统侧残留。
+fn sc_delete_service(
+    winsw_exe: &str,
+    service_id: &str,
+    xml_path: &str,
+    previous: &CommandOutput,
+) -> CommandOutput {
+    let out = sc_command(&["delete", service_id], ACTION_TIMEOUT);
+    let removed = parse_scm_state(out.exit_code, &out.stdout, &out.stderr, out.timed_out)
+        == Some(ScmState::NotInstalled);
+    if out.success() || removed {
+        out
+    } else {
+        failed_output(
+            winsw_exe,
+            "uninstall",
+            xml_path,
+            format!(
+                "WinSW 卸载失败（{}）；sc delete 兜底失败：{}",
+                first_line(&previous.summary()),
+                first_line(&out.summary())
+            ),
+        )
+    }
+}
+
+/// 幂等卸载服务：以 SCM 实际状态为准，重复卸载不会报错。
+///
+/// 1. 服务已不在 SCM（未安装 / 已卸载）→ 直接返回成功（no-op）；
+/// 2. 服务运行中 → 先停止并等待（WinSW stop 优先，xml 缺失时回退 `sc stop`）；
+/// 3. 优先 `WinSW uninstall <xml>`；xml 缺失或 WinSW 卸载失败时回退 `sc delete`；
+/// 4. 最终以 SCM 复核：服务确实不存在才返回成功，否则返回失败输出。
+pub fn uninstall_service(winsw_exe: &str, service_id: &str, xml_path: &str) -> CommandOutput {
+    if matches!(query_scm_state(service_id), Some(ScmState::NotInstalled)) {
+        return success_output(
+            winsw_exe,
+            "uninstall",
+            xml_path,
+            "服务未安装（已卸载），无需重复卸载",
+        );
+    }
+
+    // 运行中先停止：优先 WinSW（阻塞等待到停止），xml 缺失时回退 sc stop。
+    let xml_exists = !xml_path.trim().is_empty() && Path::new(xml_path).is_file();
+    if matches!(query_scm_state(service_id), Some(ScmState::Running)) {
+        if xml_exists {
+            let _ = run_winsw(winsw_exe, "stop", xml_path, ACTION_TIMEOUT);
+        } else {
+            let _ = sc_command(&["stop", service_id], ACTION_TIMEOUT);
+        }
+        let started = Instant::now();
+        while matches!(query_scm_state(service_id), Some(ScmState::Running)) {
+            if started.elapsed() >= POLL_TIMEOUT {
+                return failed_output(
+                    winsw_exe,
+                    "uninstall",
+                    xml_path,
+                    "停止服务超时，已取消卸载",
+                );
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    // 主路径 WinSW uninstall；xml 缺失或 WinSW 失败时回退 sc delete。
+    let last = if xml_exists {
+        let out = run_winsw(winsw_exe, "uninstall", xml_path, ACTION_TIMEOUT);
+        if out.success() || is_not_installed(&out) {
+            out
+        } else {
+            sc_delete_service(winsw_exe, service_id, xml_path, &out)
+        }
+    } else {
+        let missing = failed_output(winsw_exe, "uninstall", xml_path, "缺少服务配置 xml");
+        sc_delete_service(winsw_exe, service_id, xml_path, &missing)
+    };
+
+    // 以 SCM 复核：服务确实已不存在才算卸载成功（幂等终态）。
+    if matches!(query_scm_state(service_id), Some(ScmState::NotInstalled)) {
+        if last.success() || is_not_installed(&last) {
+            last
+        } else {
+            success_output(winsw_exe, "uninstall", xml_path, "服务已从系统卸载")
+        }
+    } else {
+        failed_output(
+            winsw_exe,
+            "uninstall",
+            xml_path,
+            format!("卸载后服务仍存在于系统：{}", first_line(&last.summary())),
+        )
+    }
 }
 
 /// 生成部署目录旁的 xml 路径：`<安装目录>.xml`。
@@ -308,6 +518,49 @@ mod tests {
         assert_eq!(parse_status(&output(Some(1), "Active (starting)")).0, ServiceStatus::Starting);
         assert_eq!(parse_status(&output(Some(1), "Active (stopping)")).0, ServiceStatus::Stopping);
         assert_eq!(parse_status(&output(None, "")).0, ServiceStatus::Unknown);
+    }
+
+    #[test]
+    fn parse_scm_state_handles_missing_and_states() {
+        assert_eq!(
+            parse_scm_state(Some(1060), "", "FAILED 1060: 指定的服务未安装。", false),
+            Some(ScmState::NotInstalled)
+        );
+        assert_eq!(
+            parse_scm_state(
+                Some(1),
+                "",
+                "The specified service does not exist as an installed service.",
+                false
+            ),
+            Some(ScmState::NotInstalled)
+        );
+        assert_eq!(
+            parse_scm_state(
+                Some(0),
+                "SERVICE_NAME: mysql-8.0.40\n        STATE              : 4  RUNNING",
+                "",
+                false
+            ),
+            Some(ScmState::Running)
+        );
+        assert_eq!(
+            parse_scm_state(Some(0), "        STATE              : 1  STOPPED", "", false),
+            Some(ScmState::Stopped)
+        );
+        assert_eq!(
+            parse_scm_state(Some(0), "        STATE              : 2  START_PENDING", "", false),
+            Some(ScmState::Other)
+        );
+        assert_eq!(parse_scm_state(None, "", "timeout", true), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn uninstall_service_is_idempotent_for_missing_service() {
+        // 不存在的服务：重复卸载应直接返回成功（no-op），不报错。
+        let out = uninstall_service("winsw.exe", "envtoys-test-missing-service", "");
+        assert!(out.success(), "summary: {}", out.summary());
     }
 
     #[test]

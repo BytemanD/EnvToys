@@ -14,7 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
-use crate::core::archive::{common_top_dir, extract_zip};
+use crate::core::archive::{common_top_dir, extract_zip, remove_dir_tree};
 use crate::core::command::run_command_with_timeout;
 use crate::core::gh_proxy::download_candidates;
 use crate::core::service_config::ServiceConfig;
@@ -285,7 +285,7 @@ impl JdkService {
                 return Err("安装目录不在 EnvToys 管理目录内，拒绝自动删除；请手动删除后移除记录".to_string());
             }
             if dir.exists() {
-                fs::remove_dir_all(dir).map_err(|e| format!("删除 JDK 目录失败: {e}"))?;
+                remove_dir_tree(dir).map_err(|e| format!("删除 JDK 目录失败: {e}"))?;
             }
         }
         self.store.remove(id)?;
@@ -506,7 +506,7 @@ impl Drop for Cleanup {
         }
         for path in &self.paths {
             if path.is_dir() {
-                let _ = fs::remove_dir_all(path);
+                let _ = remove_dir_tree(path);
             } else {
                 let _ = fs::remove_file(path);
             }

@@ -6,9 +6,11 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable, Sizable,
     button::{Button, ButtonVariants as _},
+    dialog::{DialogAction, DialogClose, DialogFooter},
     h_flex,
     input::{Input, InputEvent, InputState},
     spinner::Spinner,
@@ -278,6 +280,76 @@ impl NacosPanel {
         .detach();
     }
 
+    /// 删除实例确认弹窗：确认后才卸载服务并删除本地目录。
+    pub(super) fn open_delete_dialog(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(instance) = self.instances.get(idx).cloned() else {
+            return;
+        };
+        if self
+            .row_action
+            .as_ref()
+            .is_some_and(|(id, _)| id == &instance.service_id)
+        {
+            return;
+        }
+        let weak = cx.weak_entity();
+        let service_id = instance.service_id.clone();
+        let install_dir = instance.install_dir.clone();
+        window.open_dialog(cx, move |dialog, _window, _cx| {
+            let weak_c = weak.clone();
+            let service_id_content = service_id.clone();
+            let service_id_confirm = service_id.clone();
+            let install_dir_content = install_dir.clone();
+            dialog
+                .title("确认删除实例")
+                .width(px(460.))
+                .content(move |body, _window, cx| {
+                    body.gap_2()
+                        .child(div().text_xs().child(format!(
+                            "将卸载服务 {service_id_content} 并删除本地部署目录，此操作不可恢复："
+                        )))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(install_dir_content.clone()),
+                        )
+                })
+                .footer(
+                    DialogFooter::new()
+                        .child(DialogClose::new().trigger(|b| b.outline().label("取消")))
+                        .child(DialogAction::new().child(
+                            Button::new("nacos-delete-confirm")
+                                .danger()
+                                .label("删除")
+                                .on_click(move |_event, window, cx| {
+                                    if let Some(this) = weak_c.upgrade() {
+                                        this.update(cx, |this, cx| {
+                                            // 弹窗期间列表可能已刷新，按服务 id 重新定位目标行。
+                                            if let Some(pos) = this
+                                                .instances
+                                                .iter()
+                                                .position(|i| i.service_id == service_id_confirm)
+                                            {
+                                                this.delete_instance(pos, cx);
+                                            }
+                                        });
+                                    }
+                                    window.close_dialog(cx);
+                                }),
+                        )),
+                )
+        });
+    }
+
     /// 对指定实例执行 WinSW 生命周期命令（start / stop / uninstall）。
     ///
     /// 启动 / 关闭先置本地过渡态，命令成功后立即跑第一轮 status；未到终态再按
@@ -296,7 +368,11 @@ impl NacosPanel {
         {
             return;
         }
-        if instance.xml_path.trim().is_empty() {
+        // 安装支持按实例记录重建 xml，卸载支持 SCM 兜底，不要求 xml 路径非空；
+        // 启动 / 关闭仍必须有 xml。
+        if instance.xml_path.trim().is_empty()
+            && !matches!(action, InstanceAction::Install | InstanceAction::Uninstall)
+        {
             self.set_status("缺少 WinSW 配置文件路径", StatusTone::Error);
             cx.notify();
             return;
@@ -324,13 +400,15 @@ impl NacosPanel {
 
         let cfg = self.cfg.clone();
         let service = self.service.clone();
+        let target_instance = instance.clone();
         cx.spawn(async move |this, cx| {
             // 执行命令。Start/Stop 为 fire-and-forget：拉起后不等 CLI 收尾，终态由
-            // 后续 status 轮询收敛；Uninstall 仍走阻塞封装，带回退出码与输出。
+            // 后续 status 轮询收敛；Install / Uninstall 走阻塞封装，带回退出码与输出。
             let outcome = {
                 let cfg = cfg.clone();
                 let service = service.clone();
                 let xml_path = xml_path.clone();
+                let target_instance = target_instance.clone();
                 cx.background_executor()
                     .spawn(async move {
                         match action {
@@ -341,10 +419,10 @@ impl NacosPanel {
                                 ActionOutcome::Detached(service.stop(&cfg, &xml_path))
                             }
                             InstanceAction::Install => {
-                                ActionOutcome::Blocked(service.install(&cfg, &xml_path))
+                                ActionOutcome::Blocked(service.install(&cfg, &target_instance))
                             }
                             InstanceAction::Uninstall => {
-                                ActionOutcome::Blocked(service.uninstall(&cfg, &xml_path))
+                                ActionOutcome::Blocked(service.uninstall(&cfg, &target_instance))
                             }
                             InstanceAction::Delete => {
                                 unreachable!("delete goes through delete_instance")

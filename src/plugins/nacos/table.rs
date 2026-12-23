@@ -79,6 +79,7 @@ impl TableDelegate for NacosTableDelegate {
             let start_disabled = start_disabled(row_busy, instance.status);
             let stop_disabled = stop_disabled(row_busy, instance.status);
             let row_action_disabled = row_action_disabled(row_busy, instance.status);
+            let not_installed = instance.status == ServiceStatus::NotInstalled;
 
             let weak = self.panel.clone();
 
@@ -129,64 +130,86 @@ impl TableDelegate for NacosTableDelegate {
                 _ => {
                     let weak_start = weak.clone();
                     let weak_stop = weak.clone();
+                    let weak_install = weak.clone();
                     let weak_uninstall = weak.clone();
                     let weak_delete = weak.clone();
-                    h_flex()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            Button::new(("row-start", row_ix))
-                                .ghost()
+                    let mut actions = h_flex().flex().items_center().gap_1();
+                    if not_installed {
+                        // 卸载只移除服务注册，本地目录与配置仍在，可直接重新安装。
+                        actions = actions.child(
+                            Button::new(("row-install", row_ix))
+                                .outline()
                                 .xsmall()
-                                .label("启动")
-                                .disabled(start_disabled)
-                                .on_click(move |_event, _window, cx| {
-                                    if let Some(panel) = weak_start.upgrade() {
-                                        let _ = panel.update(cx, |panel, cx| {
-                                            panel.run_action(row_ix, InstanceAction::Start, cx);
-                                        });
-                                    }
-                                }),
-                        )
-                        .child(
-                            Button::new(("row-stop", row_ix))
-                                .ghost()
-                                .xsmall()
-                                .label("关闭")
-                                .disabled(stop_disabled)
-                                .on_click(move |_event, _window, cx| {
-                                    if let Some(panel) = weak_stop.upgrade() {
-                                        let _ = panel.update(cx, |panel, cx| {
-                                            panel.run_action(row_ix, InstanceAction::Stop, cx);
-                                        });
-                                    }
-                                }),
-                        )
-                        .child(
-                            Button::new(("row-uninstall", row_ix))
-                                .ghost()
-                                .xsmall()
-                                .label("卸载")
+                                .label("安装")
                                 .disabled(row_action_disabled)
                                 .on_click(move |_event, _window, cx| {
-                                    if let Some(panel) = weak_uninstall.upgrade() {
+                                    if let Some(panel) = weak_install.upgrade() {
                                         let _ = panel.update(cx, |panel, cx| {
-                                            panel.run_action(row_ix, InstanceAction::Uninstall, cx);
+                                            panel.run_action(row_ix, InstanceAction::Install, cx);
                                         });
                                     }
                                 }),
-                        )
+                        );
+                    } else {
+                        actions = actions
+                            .child(
+                                Button::new(("row-start", row_ix))
+                                    .ghost()
+                                    .xsmall()
+                                    .label("启动")
+                                    .disabled(start_disabled)
+                                    .on_click(move |_event, _window, cx| {
+                                        if let Some(panel) = weak_start.upgrade() {
+                                            let _ = panel.update(cx, |panel, cx| {
+                                                panel.run_action(row_ix, InstanceAction::Start, cx);
+                                            });
+                                        }
+                                    }),
+                            )
+                            .child(
+                                Button::new(("row-stop", row_ix))
+                                    .ghost()
+                                    .xsmall()
+                                    .label("关闭")
+                                    .disabled(stop_disabled)
+                                    .on_click(move |_event, _window, cx| {
+                                        if let Some(panel) = weak_stop.upgrade() {
+                                            let _ = panel.update(cx, |panel, cx| {
+                                                panel.run_action(row_ix, InstanceAction::Stop, cx);
+                                            });
+                                        }
+                                    }),
+                            )
+                            .child(
+                                Button::new(("row-uninstall", row_ix))
+                                    .ghost()
+                                    .xsmall()
+                                    .label("卸载")
+                                    .disabled(row_action_disabled)
+                                    .on_click(move |_event, _window, cx| {
+                                        if let Some(panel) = weak_uninstall.upgrade() {
+                                            let _ = panel.update(cx, |panel, cx| {
+                                                panel.run_action(
+                                                    row_ix,
+                                                    InstanceAction::Uninstall,
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                    }),
+                            );
+                    }
+                    actions
                         .child(
                             Button::new(("row-delete", row_ix))
                                 .danger()
                                 .xsmall()
                                 .label("删除")
                                 .disabled(row_action_disabled)
-                                .on_click(move |_event, _window, cx| {
+                                .on_click(move |_event, window, cx| {
                                     if let Some(panel) = weak_delete.upgrade() {
                                         let _ = panel.update(cx, |panel, cx| {
-                                            panel.delete_instance(row_ix, cx);
+                                            panel.open_delete_dialog(row_ix, window, cx);
                                         });
                                     }
                                 }),

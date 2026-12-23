@@ -7,9 +7,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable, Sizable,
     button::{Button, ButtonVariants as _},
+    dialog::{DialogAction, DialogClose, DialogFooter},
     h_flex,
     input::{Input, InputEvent, InputState},
     scroll::ScrollableElement,
@@ -396,6 +398,147 @@ impl MysqlPanel {
         .detach();
     }
 
+    /// 在线下载并部署确认弹窗：确认后才开始下载 zip 并走部署流程。
+    fn open_online_deploy_dialog(
+        &mut self,
+        version: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.cfg = MysqlConfig::load();
+        let port = self.cfg.default_port;
+        let name = feed::archive_name(&version);
+        let has_checksum = self.checksums.contains_key(&name);
+        let weak = cx.weak_entity();
+        let version_for_factory = version.clone();
+        window.open_dialog(cx, move |dialog, _window, _cx| {
+            let weak_c = weak.clone();
+            let version_content = version_for_factory.clone();
+            let version_confirm = version_for_factory.clone();
+            let name_content = name.clone();
+            dialog
+                .title("确认下载并部署")
+                .width(px(460.))
+                .content(move |body, _window, cx| {
+                    body.gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .child(format!("将下载 MySQL {version_content} 并部署为本地服务：")),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!(
+                                    "· 文件：{name_content}\n· 端口：{port}（多版本共存须互不相同）\n· 来源：官方 CDN / 国内镜像，失败自动回退\n· 校验：{}",
+                                    if has_checksum {
+                                        "SHA-256 校验（可用）"
+                                    } else {
+                                        "无 SHA-256 清单，仅校验归档体积与包内容"
+                                    }
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().warning)
+                                .child("部署会初始化 data 目录（root 初始空密码）并注册 WinSW 服务。"),
+                        )
+                })
+                .footer(
+                    DialogFooter::new()
+                        .child(DialogClose::new().trigger(|b| b.outline().label("取消")))
+                        .child(DialogAction::new().child(
+                            Button::new("mysql-online-deploy-confirm")
+                                .primary()
+                                .label("下载并部署")
+                                .on_click(move |_event, window, cx| {
+                                    if let Some(this) = weak_c.upgrade() {
+                                        this.update(cx, |this, cx| {
+                                            this.deploy_online(version_confirm.clone(), cx);
+                                        });
+                                    }
+                                    window.close_dialog(cx);
+                                }),
+                        )),
+                )
+        });
+    }
+
+    /// 删除实例确认弹窗：确认后才卸载服务并删除本地目录。
+    pub(super) fn open_delete_dialog(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(instance) = self.instances.get(idx).cloned() else {
+            return;
+        };
+        if self
+            .row_action
+            .as_ref()
+            .is_some_and(|(id, _)| id == &instance.service_id)
+        {
+            return;
+        }
+        let weak = cx.weak_entity();
+        let service_id = instance.service_id.clone();
+        let install_dir = instance.install_dir.clone();
+        window.open_dialog(cx, move |dialog, _window, _cx| {
+            let weak_c = weak.clone();
+            let service_id_content = service_id.clone();
+            let service_id_confirm = service_id.clone();
+            let install_dir_content = install_dir.clone();
+            dialog
+                .title("确认删除实例")
+                .width(px(460.))
+                .content(move |body, _window, cx| {
+                    body.gap_2()
+                        .child(div().text_xs().child(format!(
+                            "将卸载服务 {service_id_content} 并删除本地部署目录（含 data 数据），此操作不可恢复："
+                        )))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(install_dir_content.clone()),
+                        )
+                })
+                .footer(
+                    DialogFooter::new()
+                        .child(DialogClose::new().trigger(|b| b.outline().label("取消")))
+                        .child(DialogAction::new().child(
+                            Button::new("mysql-delete-confirm")
+                                .danger()
+                                .label("删除")
+                                .on_click(move |_event, window, cx| {
+                                    if let Some(this) = weak_c.upgrade() {
+                                        this.update(cx, |this, cx| {
+                                            // 弹窗期间列表可能已刷新，按服务 id 重新定位目标行。
+                                            if let Some(pos) = this
+                                                .instances
+                                                .iter()
+                                                .position(|i| i.service_id == service_id_confirm)
+                                            {
+                                                this.delete_instance(pos, cx);
+                                            }
+                                        });
+                                    }
+                                    window.close_dialog(cx);
+                                }),
+                        )),
+                )
+        });
+    }
+
     /// 对指定实例执行 WinSW 生命周期命令（start / stop / uninstall）。
     pub(super) fn run_action(&mut self, idx: usize, action: InstanceAction, cx: &mut Context<Self>) {
         if self.pending.is_some() {
@@ -411,7 +554,11 @@ impl MysqlPanel {
         {
             return;
         }
-        if instance.xml_path.trim().is_empty() {
+        // 安装支持按实例记录重建 xml，卸载支持 SCM 兜底，不要求 xml 路径非空；
+        // 启动 / 关闭仍必须有 xml。
+        if instance.xml_path.trim().is_empty()
+            && !matches!(action, InstanceAction::Install | InstanceAction::Uninstall)
+        {
             self.set_status("缺少 WinSW 配置文件路径", StatusTone::Error);
             cx.notify();
             return;
@@ -439,11 +586,13 @@ impl MysqlPanel {
 
         let cfg = self.cfg.clone();
         let service = self.service.clone();
+        let target_instance = instance.clone();
         cx.spawn(async move |this, cx| {
             let outcome = {
                 let cfg = cfg.clone();
                 let service = service.clone();
                 let xml_path = xml_path.clone();
+                let target_instance = target_instance.clone();
                 cx.background_executor()
                     .spawn(async move {
                         match action {
@@ -454,10 +603,10 @@ impl MysqlPanel {
                                 ActionOutcome::Detached(service.stop(&cfg, &xml_path))
                             }
                             InstanceAction::Install => {
-                                ActionOutcome::Blocked(service.install(&cfg, &xml_path))
+                                ActionOutcome::Blocked(service.install(&cfg, &target_instance))
                             }
                             InstanceAction::Uninstall => {
-                                ActionOutcome::Blocked(service.uninstall(&cfg, &xml_path))
+                                ActionOutcome::Blocked(service.uninstall(&cfg, &target_instance))
                             }
                             InstanceAction::Delete => {
                                 unreachable!("delete goes through delete_instance")
@@ -937,8 +1086,12 @@ impl MysqlPanel {
                                 .label(if deploying { "下载中" } else { "下载并部署" })
                                 .disabled(busy)
                                 .when(deploying, |b| b.child(Spinner::new().xsmall()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.deploy_online(version_for_click.clone(), cx)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.open_online_deploy_dialog(
+                                        version_for_click.clone(),
+                                        window,
+                                        cx,
+                                    )
                                 })),
                         ),
                     )

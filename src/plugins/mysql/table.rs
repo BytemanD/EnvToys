@@ -211,10 +211,10 @@ impl TableDelegate for MysqlTableDelegate {
                                 .xsmall()
                                 .label("删除")
                                 .disabled(row_action_disabled)
-                                .on_click(move |_event, _window, cx| {
+                                .on_click(move |_event, window, cx| {
                                     if let Some(panel) = weak_delete.upgrade() {
                                         let _ = panel.update(cx, |panel, cx| {
-                                            panel.delete_instance(row_ix, cx);
+                                            panel.open_delete_dialog(row_ix, window, cx);
                                         });
                                     }
                                 }),

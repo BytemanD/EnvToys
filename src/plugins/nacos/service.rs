@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 
 use zip::ZipArchive;
 
-pub(crate) use crate::core::archive::{common_top_dir, extract_zip};
+pub(crate) use crate::core::archive::{common_top_dir, extract_zip, remove_dir_tree};
 use crate::core::command::{CommandOutput, spawn_detached};
 pub(crate) use crate::core::winsw::{
-    ACTION_TIMEOUT, INSTALL_TIMEOUT, STATUS_TIMEOUT, action_args, escape_xml, first_line,
-    now_epoch_secs, parse_status, run_winsw, xml_path_for,
+    ACTION_TIMEOUT, INSTALL_TIMEOUT, STATUS_TIMEOUT, action_args, escape_xml, failed_output,
+    first_line, is_not_installed, now_epoch_secs, parse_status, probe_service_status, run_winsw,
+    uninstall_service, xml_path_for,
 };
 use crate::plugins::nacos::config_service::NacosConfig;
 use crate::plugins::nacos::models::{NacosInstance, ServiceStatus};
@@ -28,12 +29,40 @@ impl NacosService {
         Self { store }
     }
 
-    /// 从数据库读取全部实例，并对每条记录实时查询 WinSW 状态刷新展示。
+    /// 对账并刷新全部实例：并发探测各实例的真实服务状态（WinSW status + SCM 兜底），
+    /// 与数据库快照不一致时回写数据库，修复应用记录与系统实际状态长期不一致的问题。
     pub fn list_instances(&self, cfg: &NacosConfig) -> Vec<NacosInstance> {
         let mut instances = self.store.list();
-        for inst in instances.iter_mut() {
-            let output = run_winsw(cfg.winsw_exe(), "status", &inst.xml_path, STATUS_TIMEOUT);
-            let (status, detail) = parse_status(&output);
+        if instances.is_empty() {
+            return instances;
+        }
+        let winsw_exe = cfg.winsw_exe().to_string();
+        let results: Vec<(ServiceStatus, String)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = instances
+                .iter()
+                .map(|inst| {
+                    let winsw_exe = winsw_exe.clone();
+                    let service_id = inst.service_id.clone();
+                    let xml_path = inst.xml_path.clone();
+                    scope.spawn(move || {
+                        probe_service_status(&winsw_exe, &service_id, &xml_path)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle
+                        .join()
+                        .unwrap_or_else(|_| (ServiceStatus::Unknown, "状态查询线程异常".to_string()))
+                })
+                .collect()
+        });
+        for (inst, (status, detail)) in instances.iter_mut().zip(results) {
+            if inst.status != status || inst.status_detail != detail {
+                // 对账回写：数据库快照与系统实际状态保持一致。
+                let _ = self.store.update_status(&inst.service_id, status, &detail);
+            }
             inst.status = status;
             inst.status_detail = detail;
         }
@@ -41,10 +70,9 @@ impl NacosService {
         instances
     }
 
-    /// 部署一个离线 nacos zip：解压 → 生成 WinSW xml → 安装服务。
+    /// 部署一个离线 nacos zip：解压 → 写鉴权配置 → 生成 WinSW xml → 安装服务。
     ///
-    /// 成功返回新实例；失败时命令输出透传，不编造成功。解压出的本地目录在
-    /// 安装失败时保留，便于排查（与「删除」操作区分）。
+    /// 成功返回新实例；任一步失败都会清理残留目录 / xml，便于重试且不留孤儿文件。
     pub fn deploy(&self, cfg: &NacosConfig, zip_path: &Path) -> Result<NacosInstance, String> {
         if let Some(missing) = cfg.missing_required() {
             return Err(missing.to_string());
@@ -76,8 +104,31 @@ impl NacosService {
 
         let target_dir = target_dir_for(&cfg.deploy_root_path(), &version);
         let strip_top = top_dir.as_deref();
-        extract_zip(&mut archive, &target_dir, strip_top)?;
-        write_auth_config(&target_dir, cfg)?;
+        if let Err(err) = extract_zip(&mut archive, &target_dir, strip_top) {
+            let _ = remove_dir_tree(&target_dir);
+            return Err(err);
+        }
+
+        let result = self.finish_deploy(cfg, &service_id, &version, &target_dir, zip_name);
+        if result.is_err() {
+            // 任一步失败都清理残留目录 / xml，便于重试且不留孤儿文件。
+            self.cleanup_failed_deploy(&target_dir);
+        }
+        result
+    }
+
+    /// 部署收尾：写鉴权配置 → 生成 xml → install → 查询状态 → 落库。
+    ///
+    /// 任一步失败直接返回错误，由 [`Self::deploy`] 统一清理残留。
+    fn finish_deploy(
+        &self,
+        cfg: &NacosConfig,
+        service_id: &str,
+        version: &str,
+        target_dir: &Path,
+        source_zip: &str,
+    ) -> Result<NacosInstance, String> {
+        write_auth_config(target_dir, cfg)?;
         tracing::info!(
             version = %version,
             service_id = %service_id,
@@ -85,8 +136,8 @@ impl NacosService {
             "nacos package extracted to version dir"
         );
 
-        let xml = generate_xml(cfg, &version, &target_dir);
-        let xml_path = xml_path_for(&target_dir);
+        let xml = generate_xml(cfg, version, target_dir);
+        let xml_path = xml_path_for(target_dir);
         fs::write(&xml_path, xml).map_err(|e| format!("写入服务配置 xml 失败: {e}"))?;
 
         let install = run_winsw(
@@ -108,21 +159,40 @@ impl NacosService {
         let (status, detail) = parse_status(&status_out);
 
         let instance = NacosInstance {
-            service_id,
-            version,
+            service_id: service_id.to_string(),
+            version: version.to_string(),
             service_name: "NacosService".to_string(),
             install_dir: target_dir.to_string_lossy().into_owned(),
             xml_path: xml_path.to_string_lossy().into_owned(),
-            source_zip: zip_name.to_string(),
+            source_zip: source_zip.to_string(),
             status,
             status_detail: detail,
             created_at: now_epoch_secs(),
         };
-        self.store
-            .upsert(&instance)
-            .map_err(|e| format!("保存实例记录失败: {e}"))?;
+        self.store.upsert(&instance).map_err(|e| {
+            // 服务已注册但记录落库失败：回滚刚注册的服务，避免留下无记录的孤儿服务。
+            let _ = run_winsw(
+                cfg.winsw_exe(),
+                "uninstall",
+                &xml_path.to_string_lossy(),
+                ACTION_TIMEOUT,
+            );
+            format!("保存实例记录失败: {e}")
+        })?;
 
         Ok(instance)
+    }
+
+    /// 失败部署清理：删除残留的 xml 与部署目录。
+    ///
+    /// 不主动卸载服务：install 失败可能是同名服务已存在（非本次创建），误卸载会破坏既有服务；
+    /// 仅对本次已成功注册但落库失败的场景在 [`Self::finish_deploy`] 内定向回滚。
+    fn cleanup_failed_deploy(&self, target_dir: &Path) {
+        let xml_path = xml_path_for(target_dir);
+        if xml_path.is_file() {
+            let _ = fs::remove_file(&xml_path);
+        }
+        let _ = remove_dir_tree(target_dir);
     }
 
     /// 启动服务：`<WinSW.exe> start <xml路径> --no-wait`。
@@ -139,42 +209,73 @@ impl NacosService {
     }
 
     /// 重新安装服务：`<WinSW.exe> install <xml路径>`（复用现有部署目录与配置，不重新解压）。
-    pub fn install(&self, cfg: &NacosConfig, xml_path: &str) -> CommandOutput {
-        run_winsw(cfg.winsw_exe(), "install", xml_path, INSTALL_TIMEOUT)
-    }
-
-    /// 卸载服务：`<WinSW.exe> uninstall <xml路径>`（走 WinSW 注册表里移除，本地文件保留）。
-    pub fn uninstall(&self, cfg: &NacosConfig, xml_path: &str) -> CommandOutput {
-        run_winsw(cfg.winsw_exe(), "uninstall", xml_path, ACTION_TIMEOUT)
-    }
-
-    /// 删除实例：先尽力走 WinSW 卸载，再移除本地部署目录与 xml。
     ///
+    /// 自愈：xml 丢失但部署目录仍在时按实例记录重新生成 xml，保证「安装」可用；
+    /// 部署目录已被删除则明确报错，引导删除记录后重新部署。
+    pub fn install(&self, cfg: &NacosConfig, instance: &NacosInstance) -> CommandOutput {
+        let install_dir = PathBuf::from(&instance.install_dir);
+        if !install_dir.is_dir() {
+            return failed_output(
+                cfg.winsw_exe(),
+                "install",
+                &instance.xml_path,
+                format!("部署目录不存在：{}，请删除该实例后重新部署", instance.install_dir),
+            );
+        }
+        let xml_path = if instance.xml_path.trim().is_empty() {
+            xml_path_for(&install_dir)
+        } else {
+            PathBuf::from(&instance.xml_path)
+        };
+        if !xml_path.is_file() {
+            let xml = generate_xml(cfg, &instance.version, &install_dir);
+            if let Err(err) = fs::write(&xml_path, xml) {
+                return failed_output(
+                    cfg.winsw_exe(),
+                    "install",
+                    &xml_path.to_string_lossy(),
+                    format!("重新生成服务配置 xml 失败: {err}"),
+                );
+            }
+        }
+        run_winsw(cfg.winsw_exe(), "install", &xml_path.to_string_lossy(), INSTALL_TIMEOUT)
+    }
+
+    /// 幂等卸载服务：已卸载直接成功；运行中先停止；xml 缺失或 WinSW 卸载失败时回退 `sc delete`；
+    /// 最终以 SCM 复核服务已移除（本地文件保留）。
+    pub fn uninstall(&self, cfg: &NacosConfig, instance: &NacosInstance) -> CommandOutput {
+        uninstall_service(cfg.winsw_exe(), &instance.service_id, &instance.xml_path)
+    }
+
+    /// 删除实例：先走幂等卸载（SCM 兜底），再移除本地部署目录与 xml。
+    ///
+    /// 异常状态下 xml 路径可能缺失，此时仍允许删除记录与残留目录（卸载由 SCM 兜底）。
     /// 本地文件全部清理后才删除 DB 记录；若目录 / xml 仍残留，保留 DB 记录并返回错误，
     /// 便于重试，不编造删除成功。
     pub fn delete_local(&self, cfg: &NacosConfig, instance: &NacosInstance) -> Result<(), String> {
-        if instance.xml_path.trim().is_empty() {
-            return Err("缺少 WinSW 配置文件路径".to_string());
-        }
-        let uninstall = self.uninstall(cfg, &instance.xml_path);
+        let uninstall = self.uninstall(cfg, instance);
         let mut errs: Vec<String> = Vec::new();
-        if !uninstall.success() {
+        // 已卸载（服务未注册）的实例直接删本地文件，不把 uninstall 的 1060 当作失败。
+        if !uninstall.success() && !is_not_installed(&uninstall) {
             errs.push(format!("卸载服务: {}", first_line(&uninstall.summary())));
         }
 
         let dir = PathBuf::from(&instance.install_dir);
         if dir.exists() {
-            let _ = fs::remove_dir_all(&dir);
+            let _ = remove_dir_tree(&dir);
         }
-        let xml = PathBuf::from(&instance.xml_path);
-        if xml.exists() {
-            let _ = fs::remove_file(&xml);
+        let xml = (!instance.xml_path.trim().is_empty())
+            .then(|| PathBuf::from(instance.xml_path.trim()));
+        if let Some(path) = &xml {
+            if path.exists() {
+                let _ = fs::remove_file(path);
+            }
         }
 
         if dir.exists() {
             errs.push("部署目录未能删除".to_string());
         }
-        if xml.exists() {
+        if xml.as_ref().is_some_and(|path| path.exists()) {
             errs.push("服务配置 xml 未能删除".to_string());
         }
 
@@ -407,20 +508,22 @@ mod tests {
     }
 
     #[test]
-    fn delete_local_rejects_missing_xml_path() {
+    fn delete_local_allows_missing_xml_path_when_service_absent() {
         let dir = temp_dir("delete-no-xml");
         let store = NacosStore::new(dir.join("nacos.db"));
-        let service = NacosService::new(store);
+        let service = NacosService::new(store.clone());
         let instance = NacosInstance {
-            service_id: "nacos-3.3.1".into(),
+            // 不存在的服务 id：SCM 判定未安装，卸载为 no-op，允许清理异常记录。
+            service_id: "nacos-envtoys-test-missing-delete".into(),
             install_dir: dir.join("nacos/nacos-3.3.1").to_string_lossy().into_owned(),
             xml_path: String::new(),
             ..Default::default()
         };
-        let err = service
+        store.upsert(&instance).expect("seed");
+        service
             .delete_local(&test_config(&dir), &instance)
-            .expect_err("缺少 xml 路径应报错");
-        assert!(err.contains("WinSW 配置文件路径"), "message: {err}");
+            .expect("缺少 xml 路径时也应能删除异常记录");
+        assert!(store.list().is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -651,10 +754,45 @@ mod tests {
         assert!(!service.store.exists("nacos-3.3.1"));
 
         let zip_path = make_minimal_zip(&dir, "nacos-server-3.3.1.zip");
-        let result = service.deploy(&test_config(&dir), &zip_path);
+        let cfg = test_config(&dir);
+        let result = service.deploy(&cfg, &zip_path);
         // 门禁已放行；winsw 不可用导致后续 install 失败属预期，且不得报重复部署。
         assert!(result.is_err());
         assert!(!result.unwrap_err().contains("已部署"));
+        // 失败部署必须清理解压目录与 xml，避免残留文件影响重试。
+        let target = target_dir_for(&cfg.deploy_root_path(), "3.3.1");
+        assert!(!target.exists(), "部署失败应清理解压目录");
+        assert!(!xml_path_for(&target).exists(), "部署失败不应残留 xml");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_instances_refreshes_status_for_all_rows() {
+        let dir = temp_dir("list");
+        let store = NacosStore::new(dir.join("nacos.db"));
+        let service = NacosService::new(store.clone());
+        for (idx, version) in ["3.3.1", "3.2.0"].into_iter().enumerate() {
+            store
+                .upsert(&NacosInstance {
+                    // 不存在的服务 id：WinSW 不可用时由 SCM 兜底判定为未安装。
+                    service_id: format!("nacos-envtoys-test-missing-{idx}"),
+                    version: version.into(),
+                    service_name: "NacosService".into(),
+                    install_dir: dir.join(format!("nacos/nacos-{version}")).to_string_lossy().into_owned(),
+                    xml_path: dir
+                        .join(format!("nacos/nacos-{version}.xml"))
+                        .to_string_lossy()
+                        .into_owned(),
+                    ..Default::default()
+                })
+                .expect("seed");
+        }
+        // winsw.exe 不存在且 SCM 中无此服务：逐行返回未安装，并回写数据库快照。
+        let list = service.list_instances(&test_config(&dir));
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().all(|i| i.status == ServiceStatus::NotInstalled));
+        let persisted = service.store.list();
+        assert!(persisted.iter().all(|i| i.status == ServiceStatus::NotInstalled));
         let _ = fs::remove_dir_all(&dir);
     }
 

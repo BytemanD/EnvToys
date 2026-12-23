@@ -92,6 +92,23 @@ impl NacosStore {
             .unwrap_or_default()
     }
 
+    /// 对账回写：只更新指定实例的状态快照与原始输出，不改其它字段。
+    pub fn update_status(
+        &self,
+        service_id: &str,
+        status: ServiceStatus,
+        detail: &str,
+    ) -> Result<(), String> {
+        let conn = self.db.connect().map_err(|e| format!("打开数据库失败: {e}"))?;
+        conn.execute(
+            "UPDATE nacos_instances SET status_snapshot = ?1, status_detail = ?2
+             WHERE service_id = ?3",
+            params![status.code(), detail, service_id],
+        )
+        .map_err(|e| format!("更新实例状态失败: {e}"))?;
+        Ok(())
+    }
+
     /// 按服务 id 删除记录。
     pub fn remove(&self, service_id: &str) -> Result<(), String> {
         let conn = self.db.connect().map_err(|e| format!("打开数据库失败: {e}"))?;

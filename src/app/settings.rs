@@ -382,7 +382,7 @@ impl Render for SettingsPanel {
                                                 div()
                                                     .text_sm()
                                                     .text_color(cx.theme().muted_foreground)
-                                                    .child("v0.1.2"),
+                                                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
                                             ),
                                     )
                                     .child(

@@ -95,6 +95,23 @@ impl MysqlStore {
             .unwrap_or_default()
     }
 
+    /// 对账回写：只更新指定实例的状态快照与原始输出，不改其它字段。
+    pub fn update_status(
+        &self,
+        service_id: &str,
+        status: ServiceStatus,
+        detail: &str,
+    ) -> Result<(), String> {
+        let conn = self.db.connect().map_err(|e| format!("打开数据库失败: {e}"))?;
+        conn.execute(
+            "UPDATE mysql_instances SET status_snapshot = ?1, status_detail = ?2
+             WHERE service_id = ?3",
+            params![status.code(), detail, service_id],
+        )
+        .map_err(|e| format!("更新实例状态失败: {e}"))?;
+        Ok(())
+    }
+
     /// 按服务 id 删除记录。
     pub fn remove(&self, service_id: &str) -> Result<(), String> {
         let conn = self.db.connect().map_err(|e| format!("打开数据库失败: {e}"))?;
@@ -209,6 +226,23 @@ mod tests {
         store.remove("mysql-8.0.40").expect("remove");
         assert!(!store.exists("mysql-8.0.40"));
         assert!(store.list().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_status_persists_snapshot_and_detail() {
+        let dir = temp_dir("status");
+        let store = MysqlStore::new(dir.join("mysql.db"));
+        store
+            .upsert(&sample("mysql-8.0.40", "8.0.40", 3306, "D:/apps/mysql/mysql-8.0.40"))
+            .expect("upsert");
+        store
+            .update_status("mysql-8.0.40", ServiceStatus::NotInstalled, "SCM: 服务未安装")
+            .expect("update status");
+        let row = store.list().into_iter().next().expect("row");
+        assert_eq!(row.status, ServiceStatus::NotInstalled);
+        assert_eq!(row.status_detail, "SCM: 服务未安装");
+        assert_eq!(row.port, 3306, "对账只更新状态，不影响其它字段");
         let _ = fs::remove_dir_all(&dir);
     }
 
