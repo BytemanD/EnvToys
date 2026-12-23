@@ -4,5 +4,6 @@
 //! 各模块统一使用这里的组件搭分区，保证圆角、底色、边框、阴影与间距口径一致。
 
 pub mod section_card;
+pub mod logo;
 
 pub use section_card::SectionCard;

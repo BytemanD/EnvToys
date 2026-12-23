@@ -5,15 +5,14 @@ use gpui_kit::component::{
     ActiveTheme as _,
     button::Button,
     h_flex,
-    setting::{SettingField, SettingGroup, SettingItem, SettingPage, Settings},
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, SharedString, WeakEntity, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, SharedString, WeakEntity, Window, div};
 
 use crate::app::apply_neutral_palette;
 use crate::core::paths::AppPaths;
 use crate::core::preferences::{
-    ACCENT_PALETTES, PreferencesStore, PrefThemeMode, accent_palette, apply_accent,
+    PreferencesStore, PrefThemeMode, accent_palette, apply_accent,
 };
 use crate::core::service_config::ServiceConfig;
 
@@ -145,177 +144,6 @@ impl PreferencesPanel {
             });
         })
         .detach();
-    }
-}
-
-impl Render for PreferencesPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let weak = cx.weak_entity();
-
-        let mode_options: Vec<(SharedString, SharedString)> = PrefThemeMode::options()
-            .into_iter()
-            .map(|(value, label)| (value.into(), label.into()))
-            .collect();
-        let mode_value = {
-            let weak = weak.clone();
-            move |app: &App| {
-                weak.upgrade()
-                    .map(|entity| entity.read(app).mode.as_str().into())
-                    .unwrap_or_else(|| SharedString::from("system"))
-            }
-        };
-        let mode_set = {
-            let weak = weak.clone();
-            move |value: SharedString, cx: &mut App| {
-                if let Some(this) = weak.upgrade() {
-                    this.update(cx, |this, cx| {
-                        this.select_mode(PrefThemeMode::from_str(value.as_ref()), cx);
-                    });
-                }
-            }
-        };
-
-        let accent_options: Vec<(SharedString, SharedString)> = ACCENT_PALETTES
-            .iter()
-            .map(|palette| (palette.id.into(), palette.name.into()))
-            .collect();
-        let accent_value = {
-            let weak = weak.clone();
-            move |app: &App| {
-                weak.upgrade()
-                    .map(|entity| entity.read(app).accent_id.clone().into())
-                    .unwrap_or_else(|| SharedString::from("iris"))
-            }
-        };
-        let accent_set = {
-            let weak = weak.clone();
-            move |value: SharedString, cx: &mut App| {
-                if let Some(this) = weak.upgrade() {
-                    this.update(cx, |this, cx| {
-                        this.select_accent(value.as_ref(), cx);
-                    });
-                }
-            }
-        };
-
-        let weak_root = weak.clone();
-        let storage_value = self.service.storage_dir.clone();
-        let weak_winsw = weak.clone();
-        let winsw_value = self.service.winsw_exe.clone();
-        let weak_java = weak.clone();
-        let java_value = self.service.java_home.clone();
-        let weak_proxy = weak.clone();
-
-        let settings = Settings::new("envtoys-preferences")
-            .searchable(false)
-            .sidebar_width(px(220.))
-            .page(
-                SettingPage::new("外观")
-                    .description("主题模式与强调配色；偏好保存到本地数据库。")
-                    .group(
-                        SettingGroup::new()
-                            .title("主题模式")
-                            .item(
-                                SettingItem::new(
-                                    "外观模式",
-                                    SettingField::dropdown(mode_options, mode_value, mode_set),
-                                )
-                                .description("跟随系统时按系统外观自动切换深浅色"),
-                            ),
-                    )
-                    .group(
-                        SettingGroup::new()
-                            .title("配色")
-                            .item(
-                                SettingItem::new(
-                                    "强调色",
-                                    SettingField::dropdown(accent_options, accent_value, accent_set),
-                                )
-                                .description("覆盖按钮、链接、焦点环等强调色"),
-                            ),
-                    ),
-            )
-            .page(
-                SettingPage::new("通用配置")
-                    .description("存储目录、服务封装工具与 JDK 等通用运行环境配置；保存到本地数据库。")
-                    .group(
-                        SettingGroup::new()
-                            .title("部署与运行环境")
-                            .item(
-                                SettingItem::new(
-                                    "存储目录",
-                                    SettingField::render(move |_opts, _window, cx| {
-                                        let value = storage_value.clone();
-                                        let weak = weak_root.clone();
-                                        service_path_row(
-                                            value,
-                                            "选择目录",
-                                            ServiceField::StorageDir,
-                                            "svc-pick-root",
-                                            weak,
-                                            cx,
-                                        )
-                                    }),
-                                )
-                                .description("应用存储根目录；Nacos、JDK 等服务与模块安装在其 apps 子目录下"),
-                            )
-                            .item(
-                                SettingItem::new(
-                                    "WinSW.exe",
-                                    SettingField::render(move |_opts, _window, cx| {
-                                        let value = winsw_value.clone();
-                                        let weak = weak_winsw.clone();
-                                        service_path_row(
-                                            value,
-                                            "选择文件",
-                                            ServiceField::WinswExe,
-                                            "svc-pick-winsw",
-                                            weak,
-                                            cx,
-                                        )
-                                    }),
-                                )
-                                .description("Windows 服务封装工具 WinSW.exe 可执行文件路径"),
-                            )
-                            .item(
-                                SettingItem::new(
-                                    "JAVA_HOME",
-                                    SettingField::render(move |_opts, _window, cx| {
-                                        let value = java_value.clone();
-                                        let weak = weak_java.clone();
-                                        service_path_row(
-                                            value,
-                                            "选择目录",
-                                            ServiceField::JavaHome,
-                                            "svc-pick-java",
-                                            weak,
-                                            cx,
-                                        )
-                                    }),
-                                )
-                                .description("运行服务所需 JDK 目录，写入服务配置 xml"),
-                            )
-                            .item(
-                                SettingItem::new(
-                                    "GitHub 加速镜像",
-                                    {
-                                        let w = weak_proxy.clone();
-                                        SettingField::switch(
-                                            move |app| w.upgrade().map(|e| e.read(app).gh_proxy_enabled()).unwrap_or(true),
-                                            move |enabled, cx| {
-                                                if let Some(this) = weak_proxy.upgrade() {
-                                                    this.update(cx, |this, cx| this.set_gh_proxy(enabled, cx));
-                                                }
-                                            },
-                                        )
-                                    },
-                                )
-                                .description("从 GitHub Releases 下载归档时优先走加速镜像，失败自动回退原址"),
-                            ),
-                    ),
-            );
-
-        div().size_full().child(settings).into_any_element()
     }
 }
 

@@ -4,6 +4,7 @@
 //! [`crate::plugins`]。
 
 pub mod preferences;
+pub mod settings;
 pub mod workbench;
 
 use gpui_kit::component::theme::{Theme, ThemeMode};

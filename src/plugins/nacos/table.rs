@@ -94,21 +94,13 @@ impl TableDelegate for NacosTableDelegate {
                     .into_any_element(),
                 2 => {
                     let tag = match instance.status {
-                        ServiceStatus::Running => h_flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                Icon::new(IconName::Play)
-                                    .text_color(theme.success)
-                                    .into_any_element(),
-                            )
+                        ServiceStatus::Running => Icon::new(IconName::Play)
+                            .text_color(theme.success)
+                            .size(px(20.))
                             .into_any_element(),
-                        // ServiceStatus::Running => Icon::new(IconName::Play)
-                        //     .text_color(theme.success)
-                        //     .into_any_element(),
-
-                        ServiceStatus::Stopped => Icon::new(IconName::Pause)
+                        ServiceStatus::Stopped => Icon::new(IconName::Square)
                             .text_color(theme.warning)
+                            .size(px(20.))
                             .into_any_element(),
                         ServiceStatus::Starting | ServiceStatus::Stopping => {
                             Tag::custom(theme.accent.opacity(0.15), theme.accent, theme.accent)

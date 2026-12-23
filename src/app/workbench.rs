@@ -4,31 +4,28 @@
 //! 只渲染占位卡片，业务按钮后置，不冒充可用。视觉参照本机 Arke 截图的深色紧凑
 //! GPUI 质感：中性深色分层、紧凑间距、细边框与选中行层次。
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 // use gpui_kit::component::separator::Separator;
-use gpui_kit::component::setting::{
-    SettingField, SettingGroup, SettingItem, SettingPage, Settings,
-};
+
 use gpui_kit::component::sidebar::{
     Sidebar, SidebarCollapsible, SidebarFooter, SidebarGroup, SidebarItem, SidebarMenu,
     SidebarMenuItem,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable, Icon, Selectable, Sizable, h_flex, tag::Tag, v_flex,
+    ActiveTheme as _, Icon, Selectable, Sizable, h_flex, tag::Tag, v_flex,
 };
-use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Window, div, px};
-use gpui_kit::{hsla, prelude::*};
+use gpui_kit::{AnyElement, App, Context, Entity, Subscription, Window, div, px};
+use gpui_kit::prelude::*;
 // use rusqlite::types::Type::Text;
 
-use crate::app::preferences::{service_path_row, ServiceField, PreferencesPanel};
+use crate::app::preferences::PreferencesPanel;
+use crate::app::settings::SettingsPanel;
 use crate::core::elevation::is_elevated;
 use crate::core::module_prefs::{ModulePref, ModulePrefStore, ModulePrefsState};
 use crate::core::paths::AppPaths;
 use crate::core::plugin::{
     GROUP_MIDDLEWARE, GROUP_RUNTIME, GROUP_STORAGE, PluginIcon, PluginMeta,
 };
-use crate::core::preferences::{ACCENT_PALETTES, PrefThemeMode};
 use crate::plugins::jdk::view::JdkPanel;
 use crate::plugins::nacos::view::NacosPanel;
 use crate::plugins::pip::view::PipPanel;
@@ -41,7 +38,7 @@ pub struct Workbench {
     pip: Entity<PipPanel>,
     nacos: Entity<NacosPanel>,
     jdk: Entity<JdkPanel>,
-    prefs: Entity<PreferencesPanel>,
+    settings: Entity<SettingsPanel>,
     search_input: Entity<InputState>,
     _search_events: Subscription,
     module_store: ModulePrefStore,
@@ -55,6 +52,8 @@ impl Workbench {
         let nacos = cx.new(|cx| NacosPanel::new(window, cx));
         let jdk = cx.new(|cx| JdkPanel::new(window, cx));
         let prefs = cx.new(|cx| PreferencesPanel::new(window, cx));
+        let workbench_weak = cx.entity().downgrade();
+        let settings = cx.new(|_cx| SettingsPanel::new(prefs.clone(), workbench_weak));
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模块…"));
         let search_events = cx.subscribe_in(
             &search_input,
@@ -74,7 +73,8 @@ impl Workbench {
             pip,
             nacos,
             jdk,
-            prefs,
+            // prefs,
+            settings,
             search_input,
             _search_events: search_events,
             module_store,
@@ -111,27 +111,27 @@ impl Workbench {
     }
 
     /// 模块管理页用的全量有序列表（含隐藏项，便于重新显示）。
-    fn ordered_modules(&self) -> Vec<(PluginMeta, ModulePref)> {
+    pub(crate) fn ordered_modules(&self) -> Vec<(PluginMeta, ModulePref)> {
         sorted_module_pairs(&self.module_prefs, &registry())
     }
 
-    fn can_move_module(&self, id: &str, delta: i32) -> bool {
+    pub(crate) fn can_move_module(&self, id: &str, delta: i32) -> bool {
         swapped_orders(&self.module_prefs, &registry(), id, delta).is_some()
     }
 
-    fn persist_module_prefs(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn persist_module_prefs(&mut self, cx: &mut Context<Self>) {
         let _ = self.module_store.save(&self.module_prefs);
         cx.notify();
     }
 
-    fn toggle_module_visible(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_module_visible(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(pref) = self.module_prefs.modules.iter_mut().find(|p| p.id == id) {
             pref.visible = !pref.visible;
             self.persist_module_prefs(cx);
         }
     }
 
-    fn toggle_module_pinned(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_module_pinned(&mut self, id: &str, cx: &mut Context<Self>) {
         let entries = registry();
         if let Some(pref) = self.module_prefs.modules.iter_mut().find(|p| p.id == id) {
             pref.pinned = !pref.pinned;
@@ -140,7 +140,7 @@ impl Workbench {
         }
     }
 
-    fn move_module(&mut self, id: &str, delta: i32, cx: &mut Context<Self>) {
+    pub(crate) fn move_module(&mut self, id: &str, delta: i32, cx: &mut Context<Self>) {
         let Some(orders) = swapped_orders(&self.module_prefs, &registry(), id, delta) else {
             return;
         };
@@ -358,7 +358,7 @@ impl Workbench {
 
     fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
         let body = if self.show_settings {
-            self.render_settings(cx)
+            self.settings.clone().into_any_element()
         } else {
             let meta = self.active_meta();
             if !meta.built {
@@ -411,297 +411,8 @@ impl Workbench {
             .into_any_element()
     }
 
-    /// 统一「配置」入口：外观偏好 + 模块管理同处一个 Settings，分两页。
-    fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let prefs = self.prefs.downgrade();
-        let prefs_root = prefs.clone();
-        let prefs_winsw = prefs.clone();
-        let prefs_java = prefs.clone();
-        let prefs_proxy = prefs.clone();
 
-        let mode_options: Vec<(SharedString, SharedString)> = PrefThemeMode::options()
-            .into_iter()
-            .map(|(value, label)| (value.into(), label.into()))
-            .collect();
-        let mode_value = {
-            let w = prefs.clone();
-            move |app: &App| {
-                w.upgrade()
-                    .map(|e| e.read(app).mode_str())
-                    .unwrap_or_else(|| SharedString::from("system"))
-            }
-        };
-        let mode_set = {
-            let w = prefs.clone();
-            move |value: SharedString, cx: &mut App| {
-                if let Some(e) = w.upgrade() {
-                    e.update(cx, |this, cx| {
-                        this.select_mode(PrefThemeMode::from_str(value.as_ref()), cx);
-                    });
-                }
-            }
-        };
-
-        let accent_options: Vec<(SharedString, SharedString)> = ACCENT_PALETTES
-            .iter()
-            .map(|palette| (palette.id.into(), palette.name.into()))
-            .collect();
-        let accent_value = {
-            let w = prefs.clone();
-            move |app: &App| {
-                w.upgrade()
-                    .map(|e| e.read(app).accent_id())
-                    .unwrap_or_else(|| SharedString::from("iris"))
-            }
-        };
-        let accent_set = {
-            let w = prefs.clone();
-            move |value: SharedString, cx: &mut App| {
-                if let Some(e) = w.upgrade() {
-                    e.update(cx, |this, cx| this.select_accent(value.as_ref(), cx));
-                }
-            }
-        };
-
-        let weak = cx.weak_entity();
-        let module_rows: Vec<SettingItem> = self
-            .ordered_modules()
-            .into_iter()
-            .enumerate()
-            .map(|(idx, (meta, pref))| {
-                let built = meta.built;
-                let id = meta.id.to_string();
-                let visible = pref.visible;
-                let pinned = pref.pinned;
-                let up_enabled = self.can_move_module(meta.id, -1);
-                let down_enabled = self.can_move_module(meta.id, 1);
-                let w_visible = weak.clone();
-                let w_pinned = weak.clone();
-                let w_up = weak.clone();
-                let w_down = weak.clone();
-                let id_visible = id.clone();
-                let id_pinned = id.clone();
-                let id_up = id.clone();
-                let id_down = id.clone();
-                SettingItem::render(move |_opts, _window, cx| {
-                    let w_visible = w_visible.clone();
-                    let w_pinned = w_pinned.clone();
-                    let w_up = w_up.clone();
-                    let w_down = w_down.clone();
-                    let id_visible = id_visible.clone();
-                    let id_pinned = id_pinned.clone();
-                    let id_up = id_up.clone();
-                    let id_down = id_down.clone();
-                    h_flex()
-                        .items_center()
-                        .gap_2()
-                        .py_1p5()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .gap_0p5()
-                                .child(div().text_sm().child(meta.name))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(meta.description),
-                                ),
-                        )
-                        .child(if built {
-                            Tag::custom(
-                                cx.theme().success,
-                                hsla(0.0, 0.0, 1.0, 1.0),
-                                cx.theme().success,
-                            )
-                            .child(div().child("已接通"))
-                        } else {
-                            Tag::secondary().child(div().child("占位"))
-                        })
-                        .child(
-                            Button::new(("module-up", idx))
-                                .ghost()
-                                .xsmall()
-                                .label("↑")
-                                .disabled(!up_enabled)
-                                .on_click(move |_event, _window, cx| {
-                                    if let Some(this) = w_up.upgrade() {
-                                        this.update(cx, |this, cx| {
-                                            this.move_module(&id_up, -1, cx)
-                                        });
-                                    }
-                                }),
-                        )
-                        .child(
-                            Button::new(("module-down", idx))
-                                .ghost()
-                                .xsmall()
-                                .label("↓")
-                                .disabled(!down_enabled)
-                                .on_click(move |_event, _window, cx| {
-                                    if let Some(this) = w_down.upgrade() {
-                                        this.update(cx, |this, cx| {
-                                            this.move_module(&id_down, 1, cx)
-                                        });
-                                    }
-                                }),
-                        )
-                        .child(
-                            Button::new(("module-pin", idx))
-                                .ghost()
-                                .xsmall()
-                                .label(if pinned { "取消置顶" } else { "置顶" })
-                                .on_click(move |_event, _window, cx| {
-                                    if let Some(this) = w_pinned.upgrade() {
-                                        this.update(cx, |this, cx| {
-                                            this.toggle_module_pinned(&id_pinned, cx)
-                                        });
-                                    }
-                                }),
-                        )
-                        .child(
-                            Button::new(("module-visible", idx))
-                                .outline()
-                                .xsmall()
-                                .label(if visible { "显示" } else { "隐藏" })
-                                .on_click(move |_event, _window, cx| {
-                                    if let Some(this) = w_visible.upgrade() {
-                                        this.update(cx, |this, cx| {
-                                            this.toggle_module_visible(&id_visible, cx)
-                                        });
-                                    }
-                                }),
-                        )
-                })
-            })
-            .collect();
-
-        let settings = Settings::new("envtoys-settings")
-            .searchable(false)
-            .sidebar_width(px(160.))
-            .page(
-                SettingPage::new("外观")
-                    .description("主题模式与强调配色；偏好保存到本地数据库。")
-                    .group(
-                        SettingGroup::new()
-                            .item(
-                                SettingItem::new(
-                                    "外观模式",
-                                    SettingField::dropdown(mode_options, mode_value, mode_set),
-                                )
-                                .description("跟随系统时按系统外观自动切换深浅色"),
-                            )
-                            .item(
-                                SettingItem::new(
-                                    "强调色",
-                                    SettingField::dropdown(
-                                        accent_options,
-                                        accent_value,
-                                        accent_set,
-                                    ),
-                                )
-                                .description("覆盖按钮、链接、焦点环等强调色"),
-                            ),
-                    ),
-            )
-            .page(
-                SettingPage::new("模块管理")
-                    .description("控制侧栏模块的显隐、置顶与顺序；偏好保存到本地数据库。")
-                    .group(SettingGroup::new().title("内置模块").items(module_rows)),
-            )
-            .page(
-                SettingPage::new("通用配置")
-                    .description("存储目录、服务封装工具与 JDK 等通用运行环境配置；保存到本地数据库。")
-                    .group(
-                        SettingGroup::new()
-                            .title("部署与运行环境")
-                            .item(
-                                SettingItem::new(
-                                    "存储目录",
-                                    SettingField::render(move |_opts, _window, cx| {
-                                        let w = prefs_root.clone();
-                                        let value = w
-                                            .upgrade()
-                                            .map(|e| e.read(cx).storage_dir().to_string())
-                                            .unwrap_or_default();
-                                        service_path_row(
-                                            value,
-                                            "选择目录",
-                                            ServiceField::StorageDir,
-                                            "svc-pick-root",
-                                            w,
-                                            cx,
-                                        )
-                                    }),
-                                )
-                                .description("应用存储根目录；Nacos、JDK 等服务与模块安装在其 apps 子目录下"),
-                            )
-                            .item(
-                                SettingItem::new(
-                                    "WinSW.exe",
-                                    SettingField::render(move |_opts, _window, cx| {
-                                        let w = prefs_winsw.clone();
-                                        let value = w
-                                            .upgrade()
-                                            .map(|e| e.read(cx).winsw_exe().to_string())
-                                            .unwrap_or_default();
-                                        service_path_row(
-                                            value,
-                                            "选择文件",
-                                            ServiceField::WinswExe,
-                                            "svc-pick-winsw",
-                                            w,
-                                            cx,
-                                        )
-                                    }),
-                                )
-                                .description("Windows 服务封装工具 WinSW.exe 可执行文件路径"),
-                            )
-                            .item(
-                                SettingItem::new(
-                                    "JAVA_HOME",
-                                    SettingField::render(move |_opts, _window, cx| {
-                                        let w = prefs_java.clone();
-                                        let value = w
-                                            .upgrade()
-                                            .map(|e| e.read(cx).java_home().to_string())
-                                            .unwrap_or_default();
-                                        service_path_row(
-                                            value,
-                                            "选择目录",
-                                            ServiceField::JavaHome,
-                                            "svc-pick-java",
-                                            w,
-                                            cx,
-                                        )
-                                    }),
-                                )
-                                .description("运行服务所需 JDK 目录，写入服务配置 xml"),
-                            )
-                            .item(
-                                SettingItem::new(
-                                    "GitHub 加速镜像",
-                                    {
-                                        let w = prefs_proxy.clone();
-                                        SettingField::switch(
-                                            move |app| w.upgrade().map(|e| e.read(app).gh_proxy_enabled()).unwrap_or(true),
-                                            move |enabled, cx| {
-                                                if let Some(prefs) = prefs_proxy.upgrade() {
-                                                    prefs.update(cx, |p, cx| p.set_gh_proxy(enabled, cx));
-                                                }
-                                            },
-                                        )
-                                    },
-                                )
-                                .description("从 GitHub Releases 下载归档时优先走加速镜像，失败自动回退原址"),
-                            ),
-                    ),
-            );
-
-        div().size_full().child(settings).into_any_element()
-    }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
