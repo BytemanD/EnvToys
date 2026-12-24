@@ -97,7 +97,8 @@ impl JdkPanel {
                             .child(
                                 Button::new("jdk-pick-zip")
                                     .outline()
-                                    .xsmall()
+                                    .small()
+                                    .icon(icons::icon_archive())
                                     .label("选择 zip")
                                     .disabled(busy)
                                     .on_click(cx.listener(|this, _, _, cx| this.pick_zip(cx))),

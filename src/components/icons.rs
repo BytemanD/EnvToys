@@ -94,3 +94,7 @@ pub fn icon_running() -> Icon {
 pub fn icon_stopped() -> Icon {
     Icon::new(IconName::Square)
 }
+
+pub fn icon_archive() -> Icon {
+    Icon::new(IconName::Archive)
+}

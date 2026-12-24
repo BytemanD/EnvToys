@@ -17,12 +17,10 @@ use crate::core::preferences::{
 };
 use crate::core::service_config::ServiceConfig;
 
-/// 通用服务配置项字段标识，用于文件 / 目录选择回调回填。
+/// 通用服务配置项字段标识，用于目录选择回调回填。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ServiceField {
     StorageDir,
-    WinswExe,
-    JavaHome,
 }
 
 /// 偏好设置面板。
@@ -87,16 +85,6 @@ impl PreferencesPanel {
         &self.service.storage_dir
     }
 
-    /// WinSW.exe 路径（供偏好页渲染读取）。
-    pub fn winsw_exe(&self) -> &str {
-        &self.service.winsw_exe
-    }
-
-    /// JDK 目录（供偏好页渲染读取）。
-    pub fn java_home(&self) -> &str {
-        &self.service.java_home
-    }
-
     /// GitHub 加速镜像开关（供偏好页渲染读取）。
     pub fn gh_proxy_enabled(&self) -> bool {
         self.service.gh_proxy_enabled
@@ -109,12 +97,10 @@ impl PreferencesPanel {
         cx.notify();
     }
 
-    /// 文件 / 目录选择在后台执行，回填后写回同一 SQLite 键值表。
+    /// 目录选择在后台执行，回填后写回同一 SQLite 键值表。
     pub(crate) fn pick_service(&mut self, field: ServiceField, cx: &mut Context<Self>) {
         let current = match field {
             ServiceField::StorageDir => self.service.storage_dir.clone(),
-            ServiceField::WinswExe => self.service.winsw_exe.clone(),
-            ServiceField::JavaHome => self.service.java_home.clone(),
         };
         cx.spawn(async move |this, cx| {
             let dialog = rfd::FileDialog::new();
@@ -124,10 +110,7 @@ impl PreferencesPanel {
                 dialog
             };
             let picked = match field {
-                ServiceField::StorageDir | ServiceField::JavaHome => dialog.pick_folder(),
-                ServiceField::WinswExe => {
-                    dialog.add_filter("WinSW 可执行文件", &["exe"]).pick_file()
-                }
+                ServiceField::StorageDir => dialog.pick_folder(),
             };
             let _ = this.update(cx, |this, cx| {
                 let Some(path) = picked else {
@@ -137,8 +120,6 @@ impl PreferencesPanel {
                 let value = path.to_string_lossy().into_owned();
                 match field {
                     ServiceField::StorageDir => this.service.storage_dir = value,
-                    ServiceField::WinswExe => this.service.winsw_exe = value,
-                    ServiceField::JavaHome => this.service.java_home = value,
                 }
                 this.service.save();
                 cx.notify();

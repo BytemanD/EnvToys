@@ -67,9 +67,9 @@ impl MysqlConfig {
         &self.service.storage_dir
     }
 
-    /// WinSW.exe 路径。
-    pub fn winsw_exe(&self) -> &str {
-        &self.service.winsw_exe
+    /// WinSW.exe 路径（固定在存储根目录，缺失时部署流程自动下载）。
+    pub fn winsw_exe(&self) -> String {
+        self.service.winsw_exe_path().to_string_lossy().into_owned()
     }
 
     /// 服务部署目录（`<存储目录>/apps`）的 PathBuf 形态。
@@ -77,12 +77,9 @@ impl MysqlConfig {
         self.service.deploy_root_path()
     }
 
-    /// 必备配置是否齐全（WinSW 为空时不执行部署）。
-    pub fn missing_required(&self) -> Option<&'static str> {
-        if self.service.winsw_exe.trim().is_empty() {
-            return Some("未配置 WinSW.exe 路径");
-        }
-        None
+    /// 确保 WinSW 可用（缺失时下载到存储根目录）。
+    pub fn ensure_winsw(&self) -> Result<PathBuf, String> {
+        self.service.ensure_winsw()
     }
 }
 
@@ -143,10 +140,12 @@ mod tests {
     }
 
     #[test]
-    fn missing_required_reports_winsw_only() {
+    fn winsw_path_follows_storage_dir() {
         let mut cfg = MysqlConfig::default();
-        assert_eq!(cfg.missing_required(), Some("未配置 WinSW.exe 路径"));
-        cfg.service.winsw_exe = "winsw.exe".into();
-        assert_eq!(cfg.missing_required(), None, "MySQL 不依赖 JAVA_HOME");
+        cfg.service.storage_dir = "D:\\EnvToys".into();
+        assert_eq!(
+            PathBuf::from(cfg.winsw_exe()),
+            PathBuf::from("D:\\EnvToys").join(crate::core::winsw::WINSW_FILE_NAME)
+        );
     }
 }

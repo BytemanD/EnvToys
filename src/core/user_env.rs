@@ -64,8 +64,25 @@ pub fn apply_java_home(home: &Path) -> Result<UserEnvOutcome, String> {
     })
 }
 
-fn read_path(key: &RegKey) -> Result<String, String> {
-    match key.get_raw_value(PATH_VALUE) {
+/// 读取当前生效的用户级 `JAVA_HOME`：优先注册表，回退到本进程环境变量。
+///
+/// 服务部署（Nacos WinSW XML）用它在用户没显式配置 JDK 时兜底。
+pub fn read_java_home() -> Option<String> {
+    let from_registry = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(ENV_KEY, KEY_READ)
+        .ok()
+        .and_then(|key| key.get_raw_value(JAVA_HOME_VALUE).ok())
+        .map(|raw| decode_string(&raw.bytes));
+    from_registry
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            std::env::var(JAVA_HOME_VALUE)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+}
+
+fn read_path(key: &RegKey) -> Result<String, String> {    match key.get_raw_value(PATH_VALUE) {
         Ok(raw) => Ok(decode_string(&raw.bytes)),
         // PATH 不存在时按空值处理，写入后即只有我们这一条。
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(String::new()),

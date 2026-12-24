@@ -52,7 +52,7 @@ impl MysqlService {
         if instances.is_empty() {
             return instances;
         }
-        let winsw_exe = cfg.winsw_exe().to_string();
+        let winsw_exe = cfg.winsw_exe();
         let results: Vec<(ServiceStatus, String)> = std::thread::scope(|scope| {
             let handles: Vec<_> = instances
                 .iter()
@@ -96,8 +96,8 @@ impl MysqlService {
         zip_path: &Path,
         port: u16,
     ) -> Result<MysqlInstance, String> {
-        if let Some(missing) = cfg.missing_required() {
-            return Err(missing.to_string());
+        if let Err(err) = cfg.ensure_winsw() {
+            return Err(err);
         }
         if port == 0 {
             return Err("端口必须在 1~65535 之间".to_string());
@@ -182,7 +182,7 @@ impl MysqlService {
         fs::write(&xml_path, xml).map_err(|e| format!("写入服务配置 xml 失败: {e}"))?;
 
         let install = run_winsw(
-            cfg.winsw_exe(),
+            &cfg.winsw_exe(),
             "install",
             &xml_path.to_string_lossy(),
             INSTALL_TIMEOUT,
@@ -192,7 +192,7 @@ impl MysqlService {
         }
 
         let status_out = run_winsw(
-            cfg.winsw_exe(),
+            &cfg.winsw_exe(),
             "status",
             &xml_path.to_string_lossy(),
             STATUS_TIMEOUT,
@@ -216,7 +216,7 @@ impl MysqlService {
             .map_err(|e| {
                 // 服务已注册但记录落库失败：回滚刚注册的服务，避免留下无记录的孤儿服务。
                 let _ = run_winsw(
-                    cfg.winsw_exe(),
+                    &cfg.winsw_exe(),
                     "uninstall",
                     &xml_path.to_string_lossy(),
                     ACTION_TIMEOUT,
@@ -241,12 +241,12 @@ impl MysqlService {
 
     /// 启动服务：`<WinSW.exe> start <xml路径> --no-wait`。
     pub fn start(&self, cfg: &MysqlConfig, xml_path: &str) -> bool {
-        spawn_detached(cfg.winsw_exe(), &action_args("start", xml_path), &[])
+        spawn_detached(&cfg.winsw_exe(), &action_args("start", xml_path), &[])
     }
 
     /// 停止服务：`<WinSW.exe> stop <xml路径> --no-wait`。
     pub fn stop(&self, cfg: &MysqlConfig, xml_path: &str) -> bool {
-        spawn_detached(cfg.winsw_exe(), &action_args("stop", xml_path), &[])
+        spawn_detached(&cfg.winsw_exe(), &action_args("stop", xml_path), &[])
     }
 
     /// 重新安装服务：`<WinSW.exe> install <xml路径>`（复用现有目录 / my.ini / data，不重新初始化）。
@@ -254,10 +254,14 @@ impl MysqlService {
     /// 自愈：xml 丢失但部署目录仍在时按实例记录重新生成 xml，保证「安装」可用；
     /// 部署目录已被删除则明确报错，引导删除记录后重新部署。
     pub fn install(&self, cfg: &MysqlConfig, instance: &MysqlInstance) -> CommandOutput {
+        // WinSW 缺失时兜底下载，避免「重新安装」因存储目录被清理而直接失败。
+        if let Err(err) = cfg.ensure_winsw() {
+            return failed_output(&cfg.winsw_exe(), "install", &instance.xml_path, err);
+        }
         let install_dir = PathBuf::from(&instance.install_dir);
         if !install_dir.is_dir() {
             return failed_output(
-                cfg.winsw_exe(),
+                &cfg.winsw_exe(),
                 "install",
                 &instance.xml_path,
                 format!("部署目录不存在：{}，请删除该实例后重新部署", instance.install_dir),
@@ -272,20 +276,20 @@ impl MysqlService {
             let xml = generate_xml(&instance.version, &install_dir, instance.port);
             if let Err(err) = fs::write(&xml_path, xml) {
                 return failed_output(
-                    cfg.winsw_exe(),
+                    &cfg.winsw_exe(),
                     "install",
                     &xml_path.to_string_lossy(),
                     format!("重新生成服务配置 xml 失败: {err}"),
                 );
             }
         }
-        run_winsw(cfg.winsw_exe(), "install", &xml_path.to_string_lossy(), INSTALL_TIMEOUT)
+        run_winsw(&cfg.winsw_exe(), "install", &xml_path.to_string_lossy(), INSTALL_TIMEOUT)
     }
 
     /// 幂等卸载服务：已卸载直接成功；运行中先停止；xml 缺失或 WinSW 卸载失败时回退 `sc delete`；
     /// 最终以 SCM 复核服务已移除（本地文件保留）。
     pub fn uninstall(&self, cfg: &MysqlConfig, instance: &MysqlInstance) -> CommandOutput {
-        uninstall_service(cfg.winsw_exe(), &instance.service_id, &instance.xml_path)
+        uninstall_service(&cfg.winsw_exe(), &instance.service_id, &instance.xml_path)
     }
 
     /// 删除实例：先走幂等卸载（SCM 兜底），再移除本地部署目录（含 data）与 xml。
@@ -332,7 +336,7 @@ impl MysqlService {
 
     /// 查询单个实例当前状态；status 命令经统一封装，输出与退出码由命令层记录。
     pub fn check_status(&self, cfg: &MysqlConfig, xml_path: &str) -> (ServiceStatus, String) {
-        let output = run_winsw(cfg.winsw_exe(), "status", xml_path, STATUS_TIMEOUT);
+        let output = run_winsw(&cfg.winsw_exe(), "status", xml_path, STATUS_TIMEOUT);
         parse_status(&output)
     }
 
@@ -627,7 +631,6 @@ mod tests {
         MysqlConfig {
             service: ServiceConfig {
                 storage_dir: root.to_string_lossy().into_owned(),
-                winsw_exe: "winsw.exe".into(),
                 ..Default::default()
             },
             default_port: 3306,

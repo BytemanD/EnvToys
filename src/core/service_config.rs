@@ -12,7 +12,6 @@ use crate::core::db::AppDatabase;
 use crate::core::paths::AppPaths;
 
 const KEY_STORAGE_DIR: &str = "storage.dir";
-const KEY_WINSW_EXE: &str = "service.winsw_exe";
 const KEY_JAVA_HOME: &str = "service.java_home";
 const KEY_GH_PROXY_ENABLED: &str = "service.gh_proxy_enabled";
 
@@ -20,7 +19,6 @@ const KEY_GH_PROXY_ENABLED: &str = "service.gh_proxy_enabled";
 const LEGACY_DEPLOY_ROOT: &str = "deploy.root";
 /// 更早的 Nacos 命名空间遗留键：仅做兼容读取，不回写、不删除。
 const LEGACY_NACOS_DEPLOY_ROOT: &str = "nacos.deploy_root";
-const LEGACY_WINSW_EXE: &str = "nacos.winsw_exe";
 const LEGACY_JAVA_HOME: &str = "nacos.java_home";
 
 /// 应用级通用存储与服务运行环境配置。
@@ -28,8 +26,6 @@ const LEGACY_JAVA_HOME: &str = "nacos.java_home";
 pub struct ServiceConfig {
     /// 应用存储根目录：数据库、日志、服务安装等都位于其下；服务实际部署在 `apps` 子目录。
     pub storage_dir: String,
-    /// WinSW.exe 可执行文件路径。
-    pub winsw_exe: String,
     /// JDK 目录（写入服务 xml 的 `JAVA_HOME` 环境变量）。
     pub java_home: String,
     /// 是否通过 GitHub 加速镜像下载 GitHub Releases 归档（如 Temurin JDK）。
@@ -44,7 +40,6 @@ impl Default for ServiceConfig {
             .into_owned();
         Self {
             storage_dir: root,
-            winsw_exe: String::new(),
             java_home: String::new(),
             gh_proxy_enabled: true,
         }
@@ -75,7 +70,6 @@ impl ServiceConfig {
             .unwrap_or(default.storage_dir);
         Self {
             storage_dir,
-            winsw_exe: pick(KEY_WINSW_EXE, LEGACY_WINSW_EXE).unwrap_or_default(),
             java_home: pick(KEY_JAVA_HOME, LEGACY_JAVA_HOME).unwrap_or_default(),
             gh_proxy_enabled: db
                 .pref_get(KEY_GH_PROXY_ENABLED)
@@ -95,7 +89,6 @@ impl ServiceConfig {
     /// 写入指定数据库实例（供测试注入临时库）。
     fn save_to_db(&self, db: &AppDatabase) {
         let _ = db.pref_set(KEY_STORAGE_DIR, &self.storage_dir);
-        let _ = db.pref_set(KEY_WINSW_EXE, &self.winsw_exe);
         let _ = db.pref_set(KEY_JAVA_HOME, &self.java_home);
         let _ = db.pref_set(KEY_GH_PROXY_ENABLED, if self.gh_proxy_enabled { "true" } else { "false" });
     }
@@ -110,15 +103,23 @@ impl ServiceConfig {
         self.storage_dir_path().join("apps")
     }
 
-    /// 必备配置是否齐全（WinSW 与 JAVA_HOME 为空时不执行安装 / 部署）。
-    pub fn missing_required(&self) -> Option<&'static str> {
-        if self.winsw_exe.trim().is_empty() {
-            Some("未配置 WinSW.exe 路径")
-        } else if self.java_home.trim().is_empty() {
-            Some("未配置 JAVA_HOME 目录")
-        } else {
-            None
+    /// WinSW 可执行文件路径：固定在存储根目录下，缺失时由部署流程自动下载。
+    pub fn winsw_exe_path(&self) -> PathBuf {
+        self.storage_dir_path().join(crate::core::winsw::WINSW_FILE_NAME)
+    }
+
+    /// 确保 WinSW 存在（缺失时按加速偏好下载到存储根目录）。
+    pub fn ensure_winsw(&self) -> Result<PathBuf, String> {
+        crate::core::winsw::ensure_winsw(&self.storage_dir_path(), self.gh_proxy_enabled)
+    }
+
+    /// 服务实际使用的 JAVA_HOME：显式配置优先，其次用户级环境变量（由 JDK 模块写入）。
+    pub fn effective_java_home(&self) -> Option<String> {
+        let explicit = self.java_home.trim();
+        if !explicit.is_empty() {
+            return Some(explicit.to_string());
         }
+        crate::core::user_env::read_java_home()
     }
 }
 
@@ -200,19 +201,20 @@ mod tests {
         let dir = temp_dir("store");
         let db = AppDatabase::open(dir.join("envtoys.db")).expect("open db");
         db.pref_set(KEY_STORAGE_DIR, "D:\\EnvToys").expect("set storage");
-        db.pref_set(KEY_WINSW_EXE, "D:\\Tools\\WinSW.exe").expect("set winsw");
         db.pref_set(KEY_JAVA_HOME, "D:\\JDK\\jdk-21").expect("set java");
 
         // 旧键也写一份：新键存在时必须以新键为准。
         db.pref_set(LEGACY_DEPLOY_ROOT, "D:\\Legacy\\apps").expect("set legacy root");
         db.pref_set(LEGACY_NACOS_DEPLOY_ROOT, "D:\\Legacy\\nacos").expect("set nacos root");
-        db.pref_set(LEGACY_WINSW_EXE, "D:\\Legacy\\WinSW.exe").expect("set legacy winsw");
         db.pref_set(LEGACY_JAVA_HOME, "D:\\Legacy\\jdk").expect("set legacy java");
 
         let cfg = ServiceConfig::load_from(&db);
         assert_eq!(cfg.storage_dir, "D:\\EnvToys");
         assert_eq!(cfg.deploy_root_path(), PathBuf::from("D:\\EnvToys\\apps"));
-        assert_eq!(cfg.winsw_exe, "D:\\Tools\\WinSW.exe");
+        assert_eq!(
+            cfg.winsw_exe_path(),
+            PathBuf::from("D:\\EnvToys").join(crate::core::winsw::WINSW_FILE_NAME)
+        );
         assert_eq!(cfg.java_home, "D:\\JDK\\jdk-21");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -222,13 +224,11 @@ mod tests {
         let dir = temp_dir("legacy");
         let db = AppDatabase::open(dir.join("envtoys.db")).expect("open db");
         db.pref_set(LEGACY_DEPLOY_ROOT, "D:\\Legacy\\apps").expect("set legacy root");
-        db.pref_set(LEGACY_WINSW_EXE, "D:\\Legacy\\WinSW.exe").expect("set legacy winsw");
         db.pref_set(LEGACY_JAVA_HOME, "D:\\Legacy\\jdk").expect("set legacy java");
 
         let cfg = ServiceConfig::load_from(&db);
         assert_eq!(cfg.storage_dir, "D:\\Legacy");
         assert_eq!(cfg.deploy_root_path(), PathBuf::from("D:\\Legacy\\apps"));
-        assert_eq!(cfg.winsw_exe, "D:\\Legacy\\WinSW.exe");
         assert_eq!(cfg.java_home, "D:\\Legacy\\jdk");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -251,16 +251,12 @@ mod tests {
     }
 
     #[test]
-    fn missing_required_reports_first_missing() {
+    fn winsw_path_is_derived_from_storage_dir() {
         let mut cfg = ServiceConfig::default();
-        cfg.winsw_exe = String::new();
-        cfg.java_home = String::new();
-        assert_eq!(cfg.missing_required(), Some("未配置 WinSW.exe 路径"));
-
-        cfg.winsw_exe = "winsw.exe".into();
-        assert_eq!(cfg.missing_required(), Some("未配置 JAVA_HOME 目录"));
-
-        cfg.java_home = "C:\\jdk".into();
-        assert_eq!(cfg.missing_required(), None);
+        cfg.storage_dir = "D:\\EnvToys".into();
+        assert_eq!(
+            cfg.winsw_exe_path(),
+            PathBuf::from("D:\\EnvToys").join(crate::core::winsw::WINSW_FILE_NAME)
+        );
     }
 }

@@ -81,14 +81,9 @@ impl NacosConfig {
         &self.service.storage_dir
     }
 
-    /// WinSW.exe 路径。
-    pub fn winsw_exe(&self) -> &str {
-        &self.service.winsw_exe
-    }
-
-    /// JDK 目录。
-    pub fn java_home(&self) -> &str {
-        &self.service.java_home
+    /// WinSW.exe 路径（固定在存储根目录，缺失时部署流程自动下载）。
+    pub fn winsw_exe(&self) -> String {
+        self.service.winsw_exe_path().to_string_lossy().into_owned()
     }
 
     /// 服务部署目录（`<存储目录>/apps`）的 PathBuf 形态。
@@ -96,9 +91,9 @@ impl NacosConfig {
         self.service.deploy_root_path()
     }
 
-    /// 必备配置是否齐全（WinSW 与 JAVA_HOME 为空时不执行安装 / 部署）。
-    pub fn missing_required(&self) -> Option<&'static str> {
-        self.service.missing_required()
+    /// 确保 WinSW 可用（缺失时下载到存储根目录）。
+    pub fn ensure_winsw(&self) -> Result<PathBuf, String> {
+        self.service.ensure_winsw()
     }
 }
 
@@ -155,16 +150,12 @@ mod tests {
     }
 
     #[test]
-    fn missing_required_reports_first_missing() {
+    fn winsw_path_follows_storage_dir() {
         let mut cfg = NacosConfig::default();
-        cfg.service.winsw_exe = String::new();
-        cfg.service.java_home = String::new();
-        assert_eq!(cfg.missing_required(), Some("未配置 WinSW.exe 路径"));
-
-        cfg.service.winsw_exe = "winsw.exe".into();
-        assert_eq!(cfg.missing_required(), Some("未配置 JAVA_HOME 目录"));
-
-        cfg.service.java_home = "jdk".into();
-        assert_eq!(cfg.missing_required(), None);
+        cfg.service.storage_dir = "D:\\EnvToys".into();
+        assert_eq!(
+            PathBuf::from(cfg.winsw_exe()),
+            PathBuf::from("D:\\EnvToys").join(crate::core::winsw::WINSW_FILE_NAME)
+        );
     }
 }

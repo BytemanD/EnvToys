@@ -255,11 +255,6 @@ impl MysqlPanel {
             return;
         };
         self.cfg = MysqlConfig::load();
-        if let Some(missing) = self.cfg.missing_required() {
-            self.set_status(missing, StatusTone::Error);
-            cx.notify();
-            return;
-        }
         if !is_elevated() {
             self.set_status(ADMIN_REQUIRED_MSG, StatusTone::Error);
             cx.notify();
@@ -360,11 +355,6 @@ impl MysqlPanel {
             return;
         }
         self.cfg = MysqlConfig::load();
-        if let Some(missing) = self.cfg.missing_required() {
-            self.set_status(missing, StatusTone::Error);
-            cx.notify();
-            return;
-        }
         if !is_elevated() {
             self.set_status(ADMIN_REQUIRED_MSG, StatusTone::Error);
             cx.notify();

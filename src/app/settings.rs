@@ -56,8 +56,6 @@ impl Render for SettingsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let prefs = self.prefs.downgrade();
         let prefs_root = prefs.clone();
-        let prefs_winsw = prefs.clone();
-        let prefs_java = prefs.clone();
         let prefs_proxy = prefs.clone();
 
         let mode_options = Self::mode_options();
@@ -284,49 +282,6 @@ impl Render for SettingsPanel {
                                 .description(
                                     "应用存储根目录；Nacos、JDK 等服务与模块安装在其 apps 子目录下",
                                 ),
-                            )
-                            .item(
-                                SettingItem::new(
-                                    "WinSW.exe",
-                                    SettingField::render(move |_opts, _window, cx| {
-                                        let w = prefs_winsw.clone();
-                                        let value = w
-                                            .upgrade()
-                                            .map(|e| e.read(cx).winsw_exe().to_string())
-                                            .unwrap_or_default();
-                                        service_path_row(
-                                            value,
-                                            "选择文件",
-                                            ServiceField::WinswExe,
-                                            "svc-pick-winsw",
-                                            w,
-                                            cx,
-                                        )
-                                    }),
-                                )
-                                .description("Windows 服务封装工具 WinSW.exe 可执行文件路径"),
-                            )
-                            .item(
-                                SettingItem::new(
-                                    "JAVA_HOME",
-                                    SettingField::render(move |_opts, _window, cx| {
-                                        let w = prefs_java.clone();
-                                        let value = w
-                                            .upgrade()
-                                            .map(|e| e.read(cx).java_home().to_string())
-                                            .unwrap_or_default();
-                                        service_path_row(
-                                            value,
-                                            "选择目录",
-                                            ServiceField::JavaHome,
-                                            "svc-pick-java",
-                                            w,
-                                            cx,
-                                        )
-                                    }),
-                                )
-                                .description("运行服务所需 JDK 目录，写入服务配置 xml")
-                                ,
                             )
                             .item(
                                 SettingItem::new("GitHub 加速镜像", {
