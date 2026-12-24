@@ -23,8 +23,8 @@ use crate::core::user_env::{self, UserEnvOutcome};
 use crate::plugins::java::jdk::config_service::JdkConfig;
 use crate::plugins::java::jdk::feed::is_sha256_hex;
 use crate::plugins::java::jdk::models::{
-    JdkInstall, JdkRelease, install_id, is_java_home, java_executable, parse_java_version,
-    parse_major, resolve_java_home,
+    JdkInstall, JdkRelease, install_id, is_java_home, is_same_version, java_executable,
+    parse_java_version, parse_major, resolve_java_home,
 };
 use crate::plugins::java::jdk::store::{JdkStore, now_epoch_secs};
 
@@ -73,6 +73,23 @@ impl JdkService {
         self.store.list()
     }
 
+    /// 查找同版本（主版本 + 版本号前缀）的已有安装，用于阻止重复安装。
+    pub fn find_duplicate(&self, major: u32, version: &str) -> Option<JdkInstall> {
+        self.store
+            .list()
+            .into_iter()
+            .find(|install| is_same_version(install.major, &install.version, major, version))
+    }
+
+    /// 重复版本的统一报错文案。
+    fn duplicate_error(existing: &JdkInstall) -> String {
+        format!(
+            "已存在相同版本 {}（{}）。如需重新安装，请先卸载现有副本。",
+            existing.display_name(),
+            existing.java_home
+        )
+    }
+
     pub fn default_java_home(&self) -> Option<String> {
         self.store.default_install().map(|i| i.java_home)
     }
@@ -117,6 +134,12 @@ impl JdkService {
             "jdk install: prepare start"
         );
         let local_archive = validate_release(release)?;
+        // 在线条目在下载前即可按目录版本拦截；本地 zip 文件名不规范时由落盘前的探测再拦一次。
+        if release.major > 0 {
+            if let Some(existing) = self.find_duplicate(release.major, &release.version) {
+                return Err(Self::duplicate_error(&existing));
+            }
+        }
         let root = self.install_root();
         tracing::info!(root = %root.display(), "jdk install: resolved install root");
         fs::create_dir_all(&root).map_err(|e| {
@@ -203,6 +226,11 @@ impl JdkService {
 
         let (version, major) = probe_java_version(&extracted_home, &release.version);
         tracing::info!(version = %version, major, "jdk install: probed java version");
+        // 以解压后真实版本为准再拦一次（本地 zip 文件名可能与内容不一致）；
+        // 此时尚未 rename，返回后 PreparedArchive 的 Drop 会清理暂存目录与下载临时文件。
+        if let Some(existing) = self.find_duplicate(major, &version) {
+            return Err(Self::duplicate_error(&existing));
+        }
         tracing::info!(from = %prep.staging.display(), to = %prep.install_dir.display(), "jdk install: renaming staging to install dir");
         fs::rename(&prep.staging, &prep.install_dir)
             .map_err(|e| {
@@ -251,6 +279,9 @@ impl JdkService {
             return Err("所选目录不是有效的 JAVA_HOME（缺少 bin/java 与 bin/javac）".to_string());
         }
         let (version, major) = probe_java_version(&java_home, "unknown");
+        if let Some(existing) = self.find_duplicate(major, &version) {
+            return Err(Self::duplicate_error(&existing));
+        }
         let mut id = install_id("本机", &version);
         let mut suffix = 1;
         while self.store.exists(&id) {
@@ -525,16 +556,16 @@ mod tests {
         assert_eq!(service.default_java_home().as_deref(), Some(install.java_home.as_str()));
         assert!(!install.install_dir.contains("staging"));
 
-        // 重复安装同一条目时目录与记录都不覆盖。
-        let second = service.install(&release).expect("install second");
-        assert_ne!(second.id, install.id);
-        assert_eq!(store.list().len(), 2);
+        // 重复安装同一版本必须被拦截，且不产生第二份记录 / 目录。
+        let second = service.install(&release);
+        assert!(second.is_err());
+        assert_eq!(store.list().len(), 1);
 
         service.uninstall(&install.id).expect("uninstall");
         assert!(!Path::new(&install.install_dir).exists());
         assert_eq!(store.find(&install.id), None);
-        // 默认 JDK 自动切换到剩余项。
-        assert_eq!(service.default_java_home().as_deref(), Some(second.java_home.as_str()));
+        // 卸载后没有剩余副本，默认 JDK 为空。
+        assert_eq!(service.default_java_home(), None);
 
         let _ = fs::remove_dir_all(&dir);
     }

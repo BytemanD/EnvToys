@@ -10,9 +10,9 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputState},
-    scroll::ScrollableElement,
     spinner::Spinner,
     status_bar::StatusBar,
+    table::TableState,
     v_flex,
 };
 use gpui_kit::prelude::*;
@@ -20,10 +20,14 @@ use gpui_kit::{AnyElement, Context, Entity, Window, div, px};
 
 use crate::components::design::{SPACE_2, SPACE_3};
 use crate::components::typography::{caption, muted};
+use crate::components::view_switch::ListViewMode;
 use crate::components::icons;
-use crate::plugins::java::jdk::feed::{self, MIN_MAJOR};
-use crate::plugins::java::jdk::models::{JdkInstall, JdkRelease, parse_major, size_label};
+use crate::plugins::java::jdk::feed;
+use crate::plugins::java::jdk::models::{
+    JdkInstall, JdkRelease, compare_versions, is_same_version, parse_major,
+};
 use crate::plugins::java::jdk::service::JdkService;
+use crate::plugins::java::jdk::table::{JdkTableDelegate, JdkVersionRow};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum StatusTone {
@@ -39,17 +43,17 @@ enum StatusTone {
 pub struct JdkPanel {
     service: JdkService,
     installs: Vec<JdkInstall>,
-    selected: Option<usize>,
-    /// 可用主版本（降序，含低于 `MIN_MAJOR` 的旧版本）。
-    majors: Vec<u32>,
-    /// 是否展开显示旧版本（低于 `MIN_MAJOR`）。
-    majors_expanded: bool,
-    selected_major: u32,
+    /// 三态列表视图：默认仅显示已安装，在线目录按需懒加载。
+    view_mode: ListViewMode,
+    table_state: Entity<TableState<JdkTableDelegate>>,
     releases: Vec<JdkRelease>,
     catalog_loading: bool,
     catalog_error: Option<String>,
+    /// 在线目录是否成功加载过（用于开关数量与懒加载判定）。
+    catalog_loaded: bool,
     /// 正在安装的发行 id 或 `__local__` / `__import__`。
-    pending: Option<String>,
+    /// 当前后台任务对应的行/操作 key；供表格代理判断按钮忙碌态。
+    pub(crate) pending: Option<String>,
     /// 本地 zip 的可选 SHA-256 输入框。
     sha_input: Entity<InputState>,
     picked_zip: Option<PathBuf>,
@@ -63,24 +67,27 @@ impl JdkPanel {
         let installs = service.list_installs();
         let sha_input = cx
             .new(|cx| InputState::new(window, cx).placeholder("可选：本地 zip 的 SHA-256 校验值"));
+        let panel_entity = cx.entity();
+        let table_state = cx.new(|cx| {
+            TableState::new(JdkTableDelegate::new(panel_entity.downgrade()), window, cx)
+                .row_selectable(false)
+        });
 
-        let mut this = Self {
+        let this = Self {
             service,
             installs,
-            selected: None,
-            majors: Vec::new(),
-            majors_expanded: false,
-            selected_major: 21,
+            view_mode: ListViewMode::default(),
+            table_state,
             releases: Vec::new(),
             catalog_loading: false,
             catalog_error: None,
+            catalog_loaded: false,
             pending: None,
             sha_input,
             picked_zip: None,
             status: "就绪 · 归档安装无需管理员权限，不写注册表".into(),
             status_tone: StatusTone::Info,
         };
-        this.load_majors(cx);
         this
     }
 
@@ -89,90 +96,161 @@ impl JdkPanel {
         self.status_tone = tone;
     }
 
-    fn refresh_installs(&mut self) {
-        self.installs = self.service.list_installs();
-        self.selected = match self.selected {
-            Some(idx) if idx < self.installs.len() => Some(idx),
-            Some(_) => self.installs.len().checked_sub(1),
-            None => (!self.installs.is_empty()).then_some(0),
-        };
-    }
+    /// 按当前视图模式生成合并后的版本行：同一版本的在线条目与本机副本合为一行，
+    /// 不再区分「在线组 / 已安装组」。历史遗留的同版本多副本挂在同一行。
+    pub(super) fn version_rows(&self) -> Vec<JdkVersionRow> {
+        let show_installed = self.view_mode.includes_installed();
+        let show_online = self.view_mode.includes_online();
 
-    fn load_majors(&mut self, cx: &mut Context<Self>) {
-        self.catalog_loading = true;
-        self.catalog_error = None;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async { feed::fetch_available_majors() })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.catalog_loading = false;
-                match result {
-                    Ok(majors) => {
-                        this.majors = majors;
-                        this.selected_major = if this.majors.contains(&21) {
-                            21
-                        } else {
-                            this.majors.first().copied().unwrap_or(21)
-                        };
-                        cx.notify();
-                        this.load_releases(cx);
-                    }
-                    Err(err) => {
-                        this.catalog_error = Some(err.clone());
-                        this.set_status(format!("获取在线版本失败：{err}"), StatusTone::Warning);
-                        cx.notify();
-                    }
+        // 每条安装记录最多匹配一个最接近的在线版本，避免前缀匹配同时挂到相邻点版本。
+        let mut release_index_of_install: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        if show_online {
+            for install in &self.installs {
+                let best = self
+                    .releases
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(ix, release)| {
+                        crate::plugins::java::jdk::models::version_match_score(
+                            install.major,
+                            &install.version,
+                            release.major,
+                            &release.version,
+                        )
+                        .map(|score| {
+                            // 前缀长度相同时，段数差更小（通常是探测版本省略了构建号）的优先。
+                            let len_gap = install
+                                .version
+                                .split(|c: char| !c.is_ascii_digit())
+                                .filter(|s| !s.is_empty())
+                                .count()
+                                .abs_diff(
+                                    release
+                                        .version
+                                        .split(|c: char| !c.is_ascii_digit())
+                                        .filter(|s| !s.is_empty())
+                                        .count(),
+                                );
+                            (score, usize::MAX - len_gap, ix)
+                        })
+                    })
+                    .max();
+                if let Some((_, _, ix)) = best {
+                    release_index_of_install.insert(install.id.clone(), ix);
                 }
-            });
-        })
-        .detach();
+            }
+        }
+
+        let mut rows: Vec<JdkVersionRow> = Vec::new();
+
+        // 在线行先建好；安装副本无论当前模式都挂到对应在线行，
+        // 这样「在线」视图也能显示已安装状态并阻止重复安装。
+        if show_online {
+            for release in &self.releases {
+                rows.push(JdkVersionRow {
+                    release: Some(release.clone()),
+                    installs: Vec::new(),
+                });
+            }
+        }
+
+        for install in &self.installs {
+            let release_ix = if show_online {
+                release_index_of_install.get(&install.id).copied()
+            } else {
+                None
+            };
+            if let Some(ix) = release_ix {
+                if let Some(group) = rows.get_mut(ix) {
+                    group.installs.push(install.clone());
+                    continue;
+                }
+            }
+            // 未匹配到在线条目（或当前只看已安装）时，按版本归并成本地组。
+            if show_installed {
+                if let Some(group) = rows.iter_mut().find(|row| {
+                    row.release.is_none()
+                        && row.installs.iter().any(|existing| {
+                            is_same_version(
+                                existing.major,
+                                &existing.version,
+                                install.major,
+                                &install.version,
+                            )
+                        })
+                }) {
+                    group.installs.push(install.clone());
+                } else {
+                    rows.push(JdkVersionRow {
+                        release: None,
+                        installs: vec![install.clone()],
+                    });
+                }
+            }
+        }
+
+        // 统一按展示版本降序，本地导入与在线条目混排。
+        rows.sort_by(|a, b| {
+            compare_versions(&b.sort_version(), &a.sort_version())
+        });
+        rows
     }
 
-    fn select_major(&mut self, major: u32, cx: &mut Context<Self>) {
-        if self.selected_major == major && !self.releases.is_empty() {
+    fn refresh_table(&self, cx: &mut Context<Self>) {
+        let _ = self.table_state.update(cx, |table, cx| table.refresh(cx));
+    }
+
+    fn set_view_mode(&mut self, mode: ListViewMode, cx: &mut Context<Self>) {
+        if self.view_mode == mode {
             return;
         }
-        self.selected_major = major;
-        self.load_releases(cx);
-    }
-
-    fn toggle_majors_expanded(&mut self, cx: &mut Context<Self>) {
-        self.majors_expanded = !self.majors_expanded;
+        self.view_mode = mode;
+        // 首次切到含在线的视图时才拉取目录，结果缓存到面板中，来回切换不重复请求。
+        if mode.includes_online()
+            && !self.catalog_loaded
+            && !self.catalog_loading
+            && self.catalog_error.is_none()
+        {
+            self.load_catalog(cx);
+        }
+        self.refresh_table(cx);
         cx.notify();
     }
 
-    fn load_releases(&mut self, cx: &mut Context<Self>) {
-        let major = self.selected_major;
+    fn refresh_installs(&mut self, cx: &mut Context<Self>) {
+        self.installs = self.service.list_installs();
+        self.refresh_table(cx);
+    }
+
+    fn load_catalog(&mut self, cx: &mut Context<Self>) {
         self.catalog_loading = true;
         self.catalog_error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { feed::fetch_releases(major) })
+                .spawn(async { feed::fetch_catalog() })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.catalog_loading = false;
                 match result {
                     Ok(releases) => {
-                        this.releases = releases;
+                        this.catalog_loaded = true;
                         this.set_status(
-                            format!("已加载 JDK {major} 在线版本（Temurin zip）"),
+                            format!("已加载 {} 个在线 JDK 版本（Temurin zip）", releases.len()),
                             StatusTone::Info,
                         );
+                        this.releases = releases;
                     }
                     Err(err) => {
+                        this.catalog_loaded = false;
                         this.releases.clear();
                         this.catalog_error = Some(err.clone());
-                        this.set_status(
-                            format!("获取 JDK {major} 目录失败：{err}"),
-                            StatusTone::Warning,
-                        );
+                        this.set_status(format!("获取在线 JDK 目录失败：{err}"), StatusTone::Warning);
                     }
                 }
+                this.refresh_table(cx);
                 cx.notify();
             });
         })
@@ -194,7 +272,7 @@ impl JdkPanel {
         }
     }
 
-    fn install_release(&mut self, release: JdkRelease, cx: &mut Context<Self>) {
+    pub(crate) fn install_release(&mut self, release: JdkRelease, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
@@ -243,7 +321,7 @@ impl JdkPanel {
                 this.pending = None;
                 match result {
                     Ok(install) => {
-                        this.refresh_installs();
+                        this.refresh_installs(cx);
                         this.set_status(
                             format!(
                                 "安装完成：{} → {}",
@@ -330,7 +408,7 @@ impl JdkPanel {
                 this.pending = None;
                 match result {
                     Ok(install) => {
-                        this.refresh_installs();
+                        this.refresh_installs(cx);
                         this.set_status(
                             format!("已导入 {} → {}", install.display_name(), install.java_home),
                             StatusTone::Success,
@@ -452,10 +530,10 @@ impl JdkPanel {
     }
 
     /// 切换默认 JDK，并把结果同步到用户级 `JAVA_HOME` / PATH。
-    fn set_default(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn set_default(&mut self, id: &str, cx: &mut Context<Self>) {
         match self.service.set_default(id) {
             Ok(()) => {
-                self.refresh_installs();
+                self.refresh_installs(cx);
                 match self.service.apply_default_to_user_env() {
                     Ok(outcome) => {
                         let path_note = if outcome.path_added {
@@ -493,7 +571,7 @@ impl JdkPanel {
         cx.notify();
     }
 
-    fn uninstall(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn uninstall(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
@@ -511,7 +589,7 @@ impl JdkPanel {
                 this.pending = None;
                 match result {
                     Ok(()) => {
-                        this.refresh_installs();
+                        this.refresh_installs(cx);
                         this.set_status("JDK 已卸载", StatusTone::Success);
                     }
                     Err(err) => this.set_status(format!("卸载失败：{err}"), StatusTone::Error),
@@ -523,4 +601,5 @@ impl JdkPanel {
     }
 }
 
+mod detail;
 mod render;

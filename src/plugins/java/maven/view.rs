@@ -12,23 +12,22 @@ use gpui_kit::component::{
     input::{Input, InputState, Textarea, TextareaState},
     spinner::Spinner,
     status_bar::StatusBar,
-    table::{TableEvent, TableState},
+    table::TableState,
     v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Entity, Subscription, Window, div, px};
+use gpui_kit::{AnyElement, Context, Entity, Window, div, px};
 
-use crate::components::design::{SPACE_2, SPACE_3, SharedRowSelection, row_selection};
+use crate::components::design::{SPACE_2, SPACE_3};
 use crate::components::typography::{caption, label, muted};
+use crate::components::view_switch::ListViewMode;
 use crate::components::icons;
 use crate::plugins::java::maven::feed;
 use crate::plugins::java::maven::models::{
     MavenInstall, MavenRelease, MirrorPreset, is_sha512_hex, parse_local_repository, version_family,
 };
 use crate::plugins::java::maven::service::MavenService;
-use crate::plugins::java::maven::table::{
-    MavenCatalogTableDelegate, MavenInstalledTableDelegate,
-};
+use crate::plugins::java::maven::table::{MavenTableDelegate, MavenTableRow};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum StatusTone {
@@ -49,6 +48,11 @@ pub struct MavenPanel {
     selected_family: Option<u32>,
     catalog_loading: bool,
     catalog_error: Option<String>,
+    /// 在线目录是否成功加载过（用于开关上的数量展示与懒加载判定）。
+    catalog_loaded: bool,
+    /// 三态列表视图：默认仅显示已安装，在线目录按需懒加载。
+    view_mode: ListViewMode,
+    table_state: Entity<TableState<MavenTableDelegate>>,
     /// 正在安装的发行 id 或 `__import__`。
     pub(super) pending: Option<String>,
     /// 本地 zip 的可选 SHA-512 输入框。
@@ -61,13 +65,6 @@ pub struct MavenPanel {
     settings_repo: Entity<InputState>,
     settings_mirror: MirrorPreset,
     settings_error: Option<String>,
-    /// 在线版本 / 已安装列表的 DataTable 状态与选中行。
-    catalog_state: Entity<TableState<MavenCatalogTableDelegate>>,
-    catalog_selection: SharedRowSelection,
-    _catalog_events: Subscription,
-    installed_state: Entity<TableState<MavenInstalledTableDelegate>>,
-    installed_selection: SharedRowSelection,
-    _installed_events: Subscription,
 }
 
 impl MavenPanel {
@@ -81,60 +78,25 @@ impl MavenPanel {
             .new(|cx| InputState::new(window, cx).placeholder("可选：如 D:\\m2\\repository"));
 
         let panel_entity = cx.entity();
-        let catalog_selection = row_selection();
-        let catalog_state = cx.new(|cx| {
+        let table_state = cx.new(|cx| {
             TableState::new(
-                MavenCatalogTableDelegate::new(panel_entity.downgrade(), catalog_selection.clone()),
+                MavenTableDelegate::new(panel_entity.downgrade()),
                 window,
                 cx,
             )
-            .row_selectable(true)
+            .row_selectable(false)
         });
-        let catalog_events = cx.subscribe_in(
-            &catalog_state,
-            window,
-            |this, _table, event: &TableEvent, _window, cx| {
-                match event {
-                    TableEvent::SelectRow(ix) => this.catalog_selection.set(Some(*ix)),
-                    TableEvent::ClearSelection => this.catalog_selection.set(None),
-                    _ => {}
-                }
-                cx.notify();
-            },
-        );
 
-        let installed_selection = row_selection();
-        let installed_state = cx.new(|cx| {
-            TableState::new(
-                MavenInstalledTableDelegate::new(
-                    panel_entity.downgrade(),
-                    installed_selection.clone(),
-                ),
-                window,
-                cx,
-            )
-            .row_selectable(true)
-        });
-        let installed_events = cx.subscribe_in(
-            &installed_state,
-            window,
-            |this, _table, event: &TableEvent, _window, cx| {
-                match event {
-                    TableEvent::SelectRow(ix) => this.installed_selection.set(Some(*ix)),
-                    TableEvent::ClearSelection => this.installed_selection.set(None),
-                    _ => {}
-                }
-                cx.notify();
-            },
-        );
-
-        let mut this = Self {
+        Self {
             service,
             installs,
             releases: Vec::new(),
             selected_family: None,
             catalog_loading: false,
             catalog_error: None,
+            catalog_loaded: false,
+            view_mode: ListViewMode::default(),
+            table_state,
             pending: None,
             sha_input,
             picked_zip: None,
@@ -144,15 +106,7 @@ impl MavenPanel {
             settings_repo,
             settings_mirror: MirrorPreset::default(),
             settings_error: None,
-            catalog_state,
-            catalog_selection,
-            _catalog_events: catalog_events,
-            installed_state,
-            installed_selection,
-            _installed_events: installed_events,
-        };
-        this.load_catalog(cx);
-        this
+        }
     }
 
     /// 按当前系列筛选后的在线发行列表。
@@ -164,17 +118,60 @@ impl MavenPanel {
             .collect()
     }
 
-    fn refresh_catalog_table(&self, cx: &mut Context<Self>) {
-        let _ = self.catalog_state.update(cx, |table, cx| table.refresh(cx));
+    /// 按当前视图模式与系列筛选生成单表行序列；「全部」用分组行分隔两段。
+    pub(super) fn table_rows(&self) -> Vec<MavenTableRow> {
+        let mut rows = Vec::new();
+        let show_installed = self.view_mode.includes_installed();
+        let show_online = self.view_mode.includes_online();
+
+        if show_installed && !self.installs.is_empty() {
+            if show_online {
+                rows.push(MavenTableRow::Group(format!(
+                    "已安装 ({})",
+                    self.installs.len()
+                )));
+            }
+            rows.extend(self.installs.iter().cloned().map(MavenTableRow::Installed));
+        }
+        if show_online {
+            let releases = self.visible_releases();
+            if !releases.is_empty() {
+                if show_installed {
+                    rows.push(MavenTableRow::Group(format!(
+                        "在线版本（Apache 归档 · {}）",
+                        releases.len()
+                    )));
+                }
+                rows.extend(releases.into_iter().map(MavenTableRow::Online));
+            }
+        }
+        rows
     }
 
-    fn refresh_installed_table(&self, cx: &mut Context<Self>) {
-        let _ = self.installed_state.update(cx, |table, cx| table.refresh(cx));
+    fn refresh_table(&self, cx: &mut Context<Self>) {
+        let _ = self.table_state.update(cx, |table, cx| table.refresh(cx));
+    }
+
+    fn set_view_mode(&mut self, mode: ListViewMode, cx: &mut Context<Self>) {
+        if self.view_mode == mode {
+            return;
+        }
+        self.view_mode = mode;
+        // 首次切到含在线的视图时才拉取目录，结果缓存，来回切换不重复请求。
+        if mode.includes_online()
+            && !self.catalog_loaded
+            && !self.catalog_loading
+            && self.catalog_error.is_none()
+        {
+            self.load_catalog(cx);
+        }
+        self.refresh_table(cx);
+        cx.notify();
     }
 
     fn select_family(&mut self, family: Option<u32>, cx: &mut Context<Self>) {
         self.selected_family = family;
-        self.refresh_catalog_table(cx);
+        self.refresh_table(cx);
         cx.notify();
     }
 
@@ -185,7 +182,7 @@ impl MavenPanel {
 
     fn refresh_installs(&mut self, cx: &mut Context<Self>) {
         self.installs = self.service.list_installs();
-        self.refresh_installed_table(cx);
+        self.refresh_table(cx);
     }
 
     fn load_catalog(&mut self, cx: &mut Context<Self>) {
@@ -201,6 +198,7 @@ impl MavenPanel {
                 this.catalog_loading = false;
                 match result {
                     Ok(releases) => {
+                        this.catalog_loaded = true;
                         this.releases = releases;
                         this.set_status(
                             format!("已加载 Maven 在线归档（3.x / 4.x，共 {} 个稳定版）", this.releases.len()),
@@ -208,12 +206,13 @@ impl MavenPanel {
                         );
                     }
                     Err(err) => {
+                        this.catalog_loaded = false;
                         this.releases.clear();
                         this.catalog_error = Some(err.clone());
                         this.set_status(format!("获取 Maven 目录失败：{err}"), StatusTone::Warning);
                     }
                 }
-                this.refresh_catalog_table(cx);
+                this.refresh_table(cx);
                 cx.notify();
             });
         })
@@ -777,4 +776,5 @@ impl Render for MavenPanel {
     }
 }
 
+mod detail;
 mod render;

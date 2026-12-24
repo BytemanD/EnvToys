@@ -94,6 +94,11 @@ pub fn icon_folder() -> Icon {
     Icon::new(IconName::Folder)
 }
 
+/// 行内「已安装」打勾，颜色由调用方按主题 success 设置。
+pub fn icon_installed_check() -> Icon {
+    Icon::new(IconName::Check).size(px(14.))
+}
+
 // 服务运行状态
 pub fn icon_running() -> Icon {
     Icon::new(IconName::Play)

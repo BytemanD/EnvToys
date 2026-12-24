@@ -154,6 +154,59 @@ pub fn parse_major(version: &str) -> Option<u32> {
     }
 }
 
+/// 提取版本中的数字段：`jdk-21.0.13.1+2` -> `[21,0,13,1,2]`。
+fn version_segments(version: &str) -> Vec<u64> {
+    version
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<u64>().ok())
+        .collect()
+}
+
+/// 在线条目版本与本机探测版本的匹配分数：主版本相同且数字段前缀一致时，
+/// 返回共同前缀长度；否则 `None`。共同前缀至少两段，忽略构建号差异。
+pub fn version_match_score(
+    major_a: u32,
+    version_a: &str,
+    major_b: u32,
+    version_b: &str,
+) -> Option<usize> {
+    if major_a != major_b {
+        return None;
+    }
+    let a = version_segments(version_a);
+    let b = version_segments(version_b);
+    let common = a.len().min(b.len());
+    if common < 2 || a[..common] != b[..common] {
+        return None;
+    }
+    Some(common)
+}
+
+/// 判断在线条目版本与本机探测版本是否指向同一个 JDK 版本。
+pub fn is_same_version(major_a: u32, version_a: &str, major_b: u32, version_b: &str) -> bool {
+    version_match_score(major_a, version_a, major_b, version_b).is_some()
+}
+
+/// 版本降序比较（按数字段逐段比较，缺失段视为 0），用于在线目录全局排序。
+pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
+    let x = version_segments(a);
+    let y = version_segments(b);
+    let len = x.len().max(y.len());
+    for i in 0..len {
+        match x
+            .get(i)
+            .copied()
+            .unwrap_or(0)
+            .cmp(&y.get(i).copied().unwrap_or(0))
+        {
+            std::cmp::Ordering::Equal => continue,
+            other => return other,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
 /// 人类可读的字节大小（用于列表展示）。
 pub fn size_label(bytes: u64) -> String {
     const KB: f64 = 1024.0;
@@ -211,6 +264,21 @@ mod tests {
         assert_eq!(parse_major("21.0.13"), Some(21));
         assert_eq!(parse_major("jdk-17.0.12+7"), Some(17));
         assert_eq!(parse_major("unknown"), None);
+    }
+
+    #[test]
+    fn same_version_matches_release_name_with_probed_version() {
+        assert!(is_same_version(
+            21,
+            "jdk-21.0.13.1+2",
+            21,
+            "21.0.13.1"
+        ));
+        assert!(is_same_version(21, "jdk-21.0.13+2", 21, "21.0.13"));
+        assert!(!is_same_version(21, "jdk-21.0.13+2", 21, "21.0.12"));
+        assert!(!is_same_version(21, "21.0.13", 17, "17.0.13"));
+        // 第三段不同不能被前缀规则误判（21.0.1 vs 21.0.10）。
+        assert!(!is_same_version(21, "21.0.1", 21, "21.0.10"));
     }
 
     #[test]

@@ -7,8 +7,10 @@ pub mod design;
 pub mod section_card;
 pub mod icons;
 pub mod typography;
+pub mod view_switch;
 
 pub use design::{EmptyState, ListSkeleton, StatusBadge};
+pub use view_switch::{ListViewMode, list_view_switch};
 pub use section_card::SectionCard;
 pub use typography::{
     TextRole, Typography, body, caption, h1, h2, h3, h4, label, muted, section_title, subtitle,

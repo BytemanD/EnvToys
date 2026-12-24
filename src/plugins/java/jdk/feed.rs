@@ -8,13 +8,18 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::plugins::java::jdk::models::{JdkRelease, install_id};
+use crate::plugins::java::jdk::models::{JdkRelease, compare_versions, install_id};
 
 pub const ADOPTIUM_RELEASES_URL: &str = "https://api.adoptium.net/v3/info/available_releases";
 pub const ADOPTIUM_VENDOR: &str = "Temurin";
 
 /// 目录可展示的最低主版本号；低于此版本（如 8/11/16）不在在线目录中列出。
 pub const MIN_MAJOR: u32 = 17;
+
+/// 每个活跃主版本拉取的最近 GA 数量。
+const PAGE_SIZE: u32 = 5;
+/// 聚合后目录的最大条数。
+const CATALOG_LIMIT: usize = 50;
 
 fn http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
@@ -82,64 +87,138 @@ pub fn parse_available_majors(root: &Value) -> Result<Vec<u32>, String> {
     Ok(majors)
 }
 
-/// 某个主版本的最新 zip 资产地址。
-pub fn assets_url(major: u32) -> String {
+/// 选择需要聚合的活跃主版本：所有在维护的 LTS 加最新特性版本，且不低于 [`MIN_MAJOR`]。
+///
+/// 缺失对应字段时回退到 `available_releases` 中最高的几个版本，避免目录源字段调整导致空列表。
+pub fn active_majors(root: &Value) -> Vec<u32> {
+    let push_u64 = |out: &mut Vec<u32>, value: Option<&Value>| {
+        if let Some(n) = value.and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()) {
+            if n >= MIN_MAJOR && !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    };
+
+    let mut majors = Vec::new();
+    if let Some(lts) = root.get("available_lts_releases").and_then(Value::as_array) {
+        for n in lts {
+            push_u64(&mut majors, Some(n));
+        }
+    }
+    push_u64(&mut majors, root.get("most_recent_feature_release"));
+
+    if majors.is_empty() {
+        if let Ok(all) = parse_available_majors(root) {
+            majors = all.into_iter().filter(|m| *m >= MIN_MAJOR).take(4).collect();
+        }
+    }
+    majors.sort_unstable_by(|a, b| b.cmp(a));
+    majors
+}
+
+/// 某个主版本最近 GA 归档列表地址（`feature_releases`，含多个历史点版本）。
+pub fn feature_releases_url(major: u32, page_size: u32) -> String {
     let (os, arch) = platform_target();
     format!(
-        "https://api.adoptium.net/v3/assets/latest/{major}/hotspot?architecture={arch}&image_type=jdk&os={os}&vendor=eclipse"
+        "https://api.adoptium.net/v3/assets/feature_releases/{major}/ga?architecture={arch}&image_type=jdk&os={os}&page=0&page_size={page_size}&sort_order=DESC&vendor=eclipse"
     )
 }
 
-/// 拉取指定主版本的可用 zip 发行条目。
-pub fn fetch_releases(major: u32) -> Result<Vec<JdkRelease>, String> {
-    let root = get_json(&assets_url(major))?;
-    parse_adoptium_assets(&root, major)
+/// 聚合所有活跃主版本的最近 GA，按版本号全局降序、按 id 去重并截断到 [`CATALOG_LIMIT`]。
+///
+/// 各主版本请求在线程内并发执行；单个主版本失败不影响其他版本，全部失败才返回错误。
+pub fn fetch_catalog() -> Result<Vec<JdkRelease>, String> {
+    let root = get_json(ADOPTIUM_RELEASES_URL)?;
+    let majors = active_majors(&root);
+    if majors.is_empty() {
+        return Err("目录源未返回可用的活跃 JDK 主版本".to_string());
+    }
+
+    let outcomes: Vec<Result<Vec<JdkRelease>, String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = majors
+            .iter()
+            .map(|&major| {
+                scope.spawn(move || {
+                    let url = feature_releases_url(major, PAGE_SIZE);
+                    get_json(&url).and_then(|value| parse_feature_releases(&value, major))
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("目录请求线程失败".into()))).collect()
+    });
+
+    let mut releases = Vec::new();
+    let mut errors = Vec::new();
+    for outcome in outcomes {
+        match outcome {
+            Ok(items) => releases.extend(items),
+            Err(err) => errors.push(err),
+        }
+    }
+    if releases.is_empty() {
+        return Err(errors.into_iter().next().unwrap_or_else(|| "未获取到任何 JDK 归档".into()));
+    }
+
+    releases.sort_by(|a, b| compare_versions(&b.version, &a.version));
+    releases.dedup_by(|a, b| a.id == b.id);
+    releases.truncate(CATALOG_LIMIT);
+    Ok(releases)
 }
 
-/// 解析 Adoptium `/v3/assets/latest/{major}/hotspot` 响应；只保留带 SHA-256 的 zip 包。
-pub fn parse_adoptium_assets(root: &Value, major: u32) -> Result<Vec<JdkRelease>, String> {
+/// 解析 `/v3/assets/feature_releases/{major}/ga` 响应。
+///
+/// 与 `assets/latest` 不同，每个 release 节点下是 `binaries` 数组；只保留带 SHA-256 的 zip 包。
+pub fn parse_feature_releases(root: &Value, major: u32) -> Result<Vec<JdkRelease>, String> {
     let items = root.as_array().ok_or_else(|| "目录源响应格式不正确".to_string())?;
-    let releases: Vec<JdkRelease> = items
-        .iter()
-        .filter_map(|item| {
-            let binary = item.get("binary")?;
-            let package = binary.get("package")?;
-            let link = package.get("link")?.as_str()?;
+    let mut releases = Vec::new();
+    for item in items {
+        let version_name = item
+            .get("release_name")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let detected_major = item
+            .get("version")
+            .and_then(|v| v.get("major"))
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(major);
+        let Some(binaries) = item.get("binaries").and_then(Value::as_array) else {
+            continue;
+        };
+        for binary in binaries {
+            let Some(package) = binary.get("package") else {
+                continue;
+            };
+            let Some(link) = package.get("link").and_then(Value::as_str) else {
+                continue;
+            };
             if !link.to_ascii_lowercase().ends_with(".zip") {
-                return None;
+                continue;
             }
-            let sha256 = package.get("checksum")?.as_str()?.trim().to_ascii_lowercase();
+            let Some(sha256) = package.get("checksum").and_then(Value::as_str) else {
+                continue;
+            };
+            let sha256 = sha256.trim().to_ascii_lowercase();
             if !is_sha256_hex(&sha256) {
-                return None;
+                continue;
             }
             let name = package
                 .get("name")
                 .and_then(Value::as_str)
                 .unwrap_or_else(|| link.rsplit('/').next().unwrap_or("jdk.zip"));
-            let version = item
-                .get("release_name")
-                .and_then(Value::as_str)
-                .or_else(|| binary.get("scm_ref").and_then(Value::as_str))
-                .unwrap_or("unknown");
-            let detected_major = item
-                .get("version")
-                .and_then(|v| v.get("major"))
-                .and_then(Value::as_u64)
-                .and_then(|n| u32::try_from(n).ok())
-                .unwrap_or(major);
-            Some(JdkRelease {
-                id: install_id(ADOPTIUM_VENDOR, version),
+            releases.push(JdkRelease {
+                id: install_id(ADOPTIUM_VENDOR, version_name),
                 vendor: ADOPTIUM_VENDOR.to_string(),
-                version: version.to_string(),
+                version: version_name.to_string(),
                 major: detected_major,
                 url: link.to_string(),
                 sha256,
                 size: package.get("size").and_then(Value::as_u64).unwrap_or(0),
                 archive_name: name.to_string(),
                 local_path: None,
-            })
-        })
-        .collect();
+            });
+        }
+    }
     if releases.is_empty() {
         return Err("当前平台未找到带 SHA-256 的 JDK zip 归档".to_string());
     }
@@ -164,32 +243,53 @@ mod tests {
     }
 
     #[test]
-    fn parse_adoptium_assets_keeps_only_zip_with_sha256() {
+    fn active_majors_prefers_lts_and_latest() {
+        let root = json!({
+            "available_releases": [8, 11, 17, 21, 25],
+            "available_lts_releases": [17, 21],
+            "most_recent_feature_release": 25
+        });
+        assert_eq!(active_majors(&root), vec![25, 21, 17]);
+
+        // 字段缺失时回退到 available_releases 中 >=17 的前 4 个。
+        let fallback = json!({ "available_releases": [8, 11, 17, 21, 22, 23, 24] });
+        assert_eq!(active_majors(&fallback), vec![24, 23, 22, 21]);
+    }
+
+    #[test]
+    fn parse_feature_releases_keeps_only_zip_with_sha256() {
         let sha = "a".repeat(64);
         let root = json!([
             {
                 "release_name": "jdk-21.0.13+2",
                 "version": { "major": 21 },
-                "binary": {
-                    "package": {
-                        "link": "https://example.com/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13_2.zip",
-                        "name": "OpenJDK21U-jdk_x64_windows_hotspot_21.0.13_2.zip",
-                        "checksum": sha,
-                        "size": 205447663
+                "binaries": [
+                    {
+                        "package": {
+                            "link": "https://example.com/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13_2.zip",
+                            "name": "OpenJDK21U-jdk_x64_windows_hotspot_21.0.13_2.zip",
+                            "checksum": sha,
+                            "size": 205447663
+                        }
                     },
-                    "installer": {
-                        "link": "https://example.com/jdk-21.msi",
-                        "checksum": sha
+                    {
+                        "package": {
+                            "link": "https://example.com/jdk-21.msi",
+                            "name": "jdk-21.msi",
+                            "checksum": sha
+                        }
                     }
-                }
+                ]
             },
             {
                 "release_name": "jdk-21.0.12+1",
                 "version": { "major": 21 },
-                "binary": { "package": { "link": "https://example.com/no-checksum.zip" } }
+                "binaries": [
+                    { "package": { "link": "https://example.com/no-checksum.zip" } }
+                ]
             }
         ]);
-        let releases = parse_adoptium_assets(&root, 21).unwrap();
+        let releases = parse_feature_releases(&root, 21).unwrap();
         assert_eq!(releases.len(), 1);
         assert_eq!(releases[0].vendor, "Temurin");
         assert_eq!(releases[0].major, 21);

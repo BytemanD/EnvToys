@@ -1,15 +1,15 @@
-//! JDK 视图渲染：页头、安装卡片、在线目录、已安装列表与状态栏。
+//! JDK 视图渲染：页头、合并后的单表（全部 / 在线 / 已安装）与状态栏。
+//!
+//! 在线目录与本机归档共用一个 `DataTable`，行代理见 [`super::table`]；
+//! 主版本筛选只在包含在线内容的视图下出现。
 
-use gpui_kit::component::{
-    Sizable, StyledExt as _,
-    menu::{DropdownMenu, PopupMenuItem},
-};
+use gpui_kit::component::{Sizable, table::DataTable};
 
 use crate::components::design::{
-    EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, StatusBadge,
-    TopProgress,
+    EmptyState, ListSkeleton, RADIUS_SM, SPACE_2, SPACE_3, SPACE_4, TopProgress,
 };
-use crate::components::typography::{body, caption, label, muted, section_title, subtitle, title};
+use crate::components::typography::{caption, muted, subtitle, title};
+use crate::components::view_switch::{ListViewMode, list_view_switch};
 use crate::components::{SectionCard, icons};
 
 use super::*;
@@ -26,14 +26,13 @@ impl JdkPanel {
                     .p(px(SPACE_4))
                     .gap(px(SPACE_3))
                     .child(self.render_header(cx))
-                    .child(self.render_catalog(cx))
-                    .child(self.render_installed(cx)),
+                    .child(self.render_list_card(cx)),
             )
             .child(self.render_status_bar(cx))
             .into_any_element()
     }
 
-    /// 页头：模块标题、说明，以及两个低频离线入口 + 刷新。
+    /// 页头：模块标题、说明，以及两个低频离线入口。
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.pending.is_some();
         let installing_zip = self
@@ -52,9 +51,11 @@ impl JdkPanel {
                         h_flex()
                             .items_center()
                             .gap(px(SPACE_2))
-                            .child(icons::icon_openjdk().size(px(28.)).text_color(
-                                cx.theme().foreground
-                            ))
+                            .child(
+                                icons::icon_openjdk()
+                                    .size(px(28.))
+                                    .text_color(cx.theme().foreground),
+                            )
                             .child(title("JDK 管理")),
                     )
                     .child(subtitle(
@@ -68,7 +69,6 @@ impl JdkPanel {
                     .child(
                         Button::new("jdk-open-zip-dialog")
                             .outline()
-                            // .small()
                             .icon(icons::icon_archive())
                             .label(if installing_zip {
                                 "安装中"
@@ -86,7 +86,6 @@ impl JdkPanel {
                     .child(
                         Button::new("jdk-import-local-btn")
                             .outline()
-                            // .small()
                             .icon(icons::icon_folder())
                             .label(if importing {
                                 "识别中"
@@ -101,300 +100,151 @@ impl JdkPanel {
             .into_any_element()
     }
 
-    fn render_catalog(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// 合并列表卡片：三段开关 + 在线主版本筛选 + 单张 DataTable。
+    fn render_list_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mode = self.view_mode;
         let busy = self.pending.is_some();
-        let visible: Vec<u32> = if self.majors_expanded {
-            self.majors.clone()
+        let show_installed = mode.includes_installed();
+        let show_online = mode.includes_online();
+
+        let weak = cx.weak_entity();
+        // 目录未成功加载前不显示「在线 (0)」，避免首屏误导。
+        let online_count = if self.catalog_loaded {
+            Some(self.releases.len())
         } else {
-            self.majors
-                .iter()
-                .copied()
-                .filter(|&m| m >= MIN_MAJOR)
-                .collect()
+            None
         };
-        let old_count = self.majors.iter().filter(|&&m| m < MIN_MAJOR).count();
+        let switch = list_view_switch(
+            "jdk-view-switch",
+            mode,
+            self.installs.len(),
+            online_count,
+            move |next, cx| {
+                if let Some(panel) = weak.upgrade() {
+                    panel.update(cx, |this, cx| this.set_view_mode(next, cx));
+                }
+            },
+        );
 
-        let mut chips: Vec<AnyElement> = visible
-            .iter()
-            .map(|&major| {
-                let active = major == self.selected_major;
-                Button::new(format!("jdk-major-{major}"))
-                    .ghost()
-                    .xsmall()
-                    .label(format!("{major}"))
-                    .when(active, |b| b.primary())
-                    .disabled(busy || self.catalog_loading)
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_major(major, cx)))
-                    .into_any_element()
-            })
-            .collect();
-        if old_count > 0 {
-            let label = if self.majors_expanded {
-                "收起".to_string()
-            } else {
-                format!("更多… ({old_count})")
-            };
-            chips.push(
-                Button::new("jdk-majors-toggle")
-                    .ghost()
-                    .xsmall()
-                    .label(label)
-                    .disabled(self.catalog_loading)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_majors_expanded(cx)))
-                    .into_any_element(),
-            );
+        let title_row = h_flex().items_center().gap(px(SPACE_3)).child(switch);
+
+        let mut trailing = h_flex().items_center().gap(px(SPACE_2));
+        if show_installed {
+            trailing = trailing
+                .child(
+                    Button::new("jdk-apply-nacos")
+                        .outline()
+                        .label("默认JDK应用到系统")
+                        .disabled(self.installs.is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| this.apply_to_nacos(cx))),
+                )
+                .child(
+                    Button::new("jdk-refresh-installed")
+                        .ghost()
+                        .icon(icons::icon_refresh())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.refresh_installs(cx);
+                            cx.notify();
+                        })),
+                );
         }
-
-        SectionCard::new("jdk-catalog")
-            .h(px(220.))
-            .title(
-                h_flex()
-                    .items_center()
-                    .gap(px(SPACE_2))
-                    .child(section_title("在线版本（Temurin）"))
-                    .child(h_flex().gap(px(SPACE_1)).children(chips)),
-            )
-            .trailing(
+        if show_online {
+            trailing = trailing.child(
                 Button::new("jdk-refresh-catalog")
                     .ghost()
                     .icon(icons::icon_refresh())
                     .disabled(busy || self.catalog_loading)
-                    .on_click(cx.listener(|this, _, _, cx| this.load_releases(cx))),
-            )
-            .child(
-                h_flex()
-                    .gap(px(SPACE_2))
-                    .child(caption("版本").w(px(210.)))
-                    .child(caption("大小").w(px(80.)))
-                    .child(caption("SHA-256").flex_1())
-                    .child(caption("操作").w(px(80.))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child(
-                        div()
-                            .size_full()
-                            .id("jdk-catalog-list")
-                            .overflow_y_scrollbar()
-                            .children(self.render_catalog_rows(cx)),
-                    )
-                    // 已有旧数据时不清空列表，只在顶部扫一条细进度条。
-                    .when(self.catalog_loading && !self.releases.is_empty(), |this| {
-                        this.child(TopProgress)
-                    }),
-            )
-            .into_any_element()
-    }
-
-    fn render_catalog_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if self.catalog_loading && self.releases.is_empty() {
-            return vec![
-                div()
-                    .py(px(SPACE_2))
-                    .child(ListSkeleton::new(4))
-                    .into_any_element(),
-            ];
+                    .on_click(cx.listener(|this, _, _, cx| this.load_catalog(cx))),
+            );
         }
-        if let Some(err) = &self.catalog_error {
-            return vec![
+
+        let has_installed = show_installed && !self.installs.is_empty();
+        let has_online = show_online && !self.releases.is_empty();
+        let has_rows = has_installed || has_online;
+        let initial_loading = show_online
+            && self.catalog_loading
+            && self.releases.is_empty()
+            && !has_installed;
+
+        let error_banner = if show_online
+            && self.catalog_error.is_some()
+            && self.releases.is_empty()
+        {
+            let err = self.catalog_error.clone().unwrap_or_default();
+            Some(
                 div()
-                    .mt(px(SPACE_1))
                     .px(px(SPACE_3))
                     .py(px(SPACE_2))
                     .rounded(px(RADIUS_SM))
                     .bg(cx.theme().warning.opacity(0.10))
                     .border_1()
                     .border_color(cx.theme().warning.opacity(0.25))
-                    .child(muted(format!("{err}（仍可从本地 zip 安装）")).color(cx.theme().warning))
-                    .into_any_element(),
-            ];
-        }
-        if self.releases.is_empty() {
-            return vec![
-                EmptyState::new("暂无可安装版本")
-                    .description("切换上方主版本或点击「刷新目录」重试")
-                    .compact()
-                    .into_any_element(),
-            ];
-        }
-        self.releases
-            .iter()
-            .enumerate()
-            .map(|(idx, release)| {
-                let installing = self.pending.as_deref() == Some(release.id.as_str());
-                let busy = self.pending.is_some();
-                let display_name = release.display_name();
-                let size = size_label(release.size);
-                let sha = if release.sha256.len() >= 12 {
-                    format!("{}…", &release.sha256[..12])
-                } else {
-                    release.sha256.clone()
-                };
-                let release_for_click = release.clone();
-                h_flex()
-                    .gap(px(SPACE_2))
-                    .px(px(SPACE_2))
-                    .py(px(SPACE_1))
-                    .rounded(px(RADIUS_SM))
-                    .items_center()
-                    .border_b_1()
-                    .border_color(cx.theme().border.opacity(0.6))
-                    .hover(|style| style.bg(cx.theme().list_hover))
-                    .child(label(display_name).w(px(210.)))
-                    .child(muted(size).w(px(80.)).tabular())
-                    .child(caption(sha).flex_1().tabular())
                     .child(
-                        div().w(px(80.)).child(
-                            Button::new(("jdk-install", idx))
-                                .outline()
-                                .xsmall()
-                                .label(if installing { "安装中" } else { "安装" })
-                                .disabled(busy)
-                                .when(installing, |b| b.child(Spinner::new().xsmall()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.install_release(release_for_click.clone(), cx)
-                                })),
-                        ),
+                        muted(format!("{err}（仍可从本地 zip 安装）"))
+                            .color(cx.theme().warning),
                     )
-                    .into_any_element()
-            })
-            .collect()
-    }
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
 
-    fn render_installed(&self, cx: &mut Context<Self>) -> AnyElement {
-        SectionCard::new("jdk-installed")
+        let content: AnyElement = if initial_loading {
+            div()
+                .py(px(SPACE_3))
+                .child(ListSkeleton::new(6))
+                .into_any_element()
+        } else if !has_rows {
+            self.render_empty(mode, cx)
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .child(
+                    DataTable::new(&self.table_state)
+                        .stripe(true)
+                        .bordered(true),
+                )
+                // 已有旧数据时不清空表格，只在顶部扫一条细进度条。
+                .when(self.catalog_loading && !self.releases.is_empty(), |this| {
+                    this.child(TopProgress)
+                })
+                .into_any_element()
+        };
+
+        SectionCard::new("jdk-list")
             .flex_1()
             .min_h_0()
-            .title("已安装 / 已导入的 JDK")
-            .trailing(
-                h_flex()
-                    .gap(px(SPACE_2))
-                    .child(
-                        Button::new("jdk-apply-nacos")
-                            .outline()
-                            .label("默认JDK应用到系统")
-                            .disabled(self.installs.is_empty())
-                            .on_click(cx.listener(|this, _, _, cx| this.apply_to_nacos(cx))),
-                    )
-                    .child(
-                        Button::new("jdk-refresh")
-                            .ghost()
-                            .icon(icons::icon_refresh())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh_installs();
-                                cx.notify();
-                            })),
-                    ),
-            )
+            .title(title_row)
+            .trailing(trailing)
             .child(
-                h_flex()
-                    .gap(px(SPACE_2))
-                    .child(caption("版本").w(px(210.)))
-                    .child(caption("来源").w(px(90.)))
-                    .child(caption("JAVA_HOME").flex_1())
-                    .child(caption("操作").w(px(140.))),
-            )
-            .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_h_0()
-                    .id("jdk-installed-list")
-                    .overflow_y_scrollbar()
-                    .children(self.render_installed_rows(cx)),
+                    .gap(px(SPACE_2))
+                    .when_some(error_banner, |this, banner| this.child(banner))
+                    .child(content),
             )
             .into_any_element()
     }
 
-    fn render_installed_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if self.installs.is_empty() {
-            return vec![
-                EmptyState::new("尚未安装 JDK")
-                    .description("从上方在线版本安装、选择本地 zip，或导入本机已有 JDK")
-                    .compact()
-                    .into_any_element(),
-            ];
+    /// 无数据时按当前视图给出对应空态。
+    fn render_empty(&self, mode: ListViewMode, _cx: &mut Context<Self>) -> AnyElement {
+        match mode {
+            ListViewMode::Installed => EmptyState::new("尚未安装 JDK")
+                .description("右上角可离线安装或引用本机 JDK；切到「在线」下载 Temurin。")
+                .compact()
+                .into_any_element(),
+            ListViewMode::Online => EmptyState::new("暂无可安装版本")
+                .description("点击刷新按钮重试，也可以从本地 zip 安装。")
+                .compact()
+                .into_any_element(),
+            ListViewMode::All => EmptyState::new("没有可显示的 JDK")
+                .description("安装本机 JDK，或切到「在线」浏览可下载版本。")
+                .compact()
+                .into_any_element(),
         }
-        self.installs
-            .iter()
-            .enumerate()
-            .map(|(idx, install)| {
-                let selected = self.selected == Some(idx);
-                let busy = self.pending.is_some();
-                let id = install.id.clone();
-                let id_default = id.clone();
-                let id_uninstall = id.clone();
-                h_flex()
-                    .id(("jdk-installed", idx))
-                    .gap(px(SPACE_2))
-                    .px(px(SPACE_2))
-                    .py(px(SPACE_1))
-                    .items_center()
-                    .rounded(px(RADIUS_SM))
-                    .border_b_1()
-                    .border_color(cx.theme().border.opacity(0.6))
-                    .hover(|style| style.bg(cx.theme().list_hover))
-                    .when(selected, |this| this.bg(cx.theme().accent.opacity(0.12)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = Some(idx);
-                        cx.notify();
-                    }))
-                    .child(body(install.display_name()).w(px(210.)).font_medium())
-                    .child(div().w(px(90.)).child(if install.managed {
-                        StatusBadge::new(install.vendor.clone(), cx.theme().accent)
-                    } else {
-                        StatusBadge::new(install.vendor.clone(), cx.theme().muted_foreground)
-                    }))
-                    .child(muted(install.java_home.clone()).flex_1().truncate())
-                    .child({
-                        let weak_uninstall = cx.weak_entity();
-                        h_flex()
-                            .w(px(140.))
-                            .items_center()
-                            .gap(px(SPACE_1))
-                            .when(install.is_default, |this| {
-                                this.child(StatusBadge::new("默认", cx.theme().success))
-                            })
-                            .when(!install.is_default, |this| {
-                                this.child(
-                                    Button::new(("jdk-set-default", idx))
-                                        .outline()
-                                        .xsmall()
-                                        .label("设为默认")
-                                        .disabled(busy || install.is_default)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_default(&id_default, cx)
-                                        })),
-                                )
-                            })
-                            .child(
-                                Button::new(("jdk-more", idx))
-                                    .ghost()
-                                    .xsmall()
-                                    .label("⋯")
-                                    .dropdown_menu(move |menu, _window, _cx| {
-                                        let weak_uninstall = weak_uninstall.clone();
-                                        let id_uninstall = id_uninstall.clone();
-                                        menu.min_w(px(120.)).item(
-                                            PopupMenuItem::new("卸载")
-                                                .danger()
-                                                .disabled(busy)
-                                                .on_click(move |_event, _window, cx| {
-                                                    if let Some(panel) = weak_uninstall.upgrade() {
-                                                        let _ = panel.update(cx, |panel, cx| {
-                                                            panel.uninstall(&id_uninstall, cx);
-                                                        });
-                                                    }
-                                                }),
-                                        )
-                                    }),
-                            )
-                    })
-                    .into_any_element()
-            })
-            .collect()
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
