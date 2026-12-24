@@ -3,11 +3,10 @@ pub mod mysql;
 pub mod nacos;
 pub mod pip;
 
-use gpui_kit::component::Sizable;
-
-use crate::{components::icons, core::plugin::{
-    GROUP_MIDDLEWARE, GROUP_RUNTIME, GROUP_STORAGE, PluginMeta,
-}};
+use crate::{
+    components::icons,
+    core::plugin::{GROUP_MIDDLEWARE, GROUP_RUNTIME, GROUP_STORAGE, PluginMeta},
+};
 
 /// 内置模块注册表。
 ///
@@ -16,7 +15,7 @@ pub fn registry() -> Vec<PluginMeta> {
     vec![
         PluginMeta {
             id: "pip",
-            name: "Python环境",
+            name: "Python",
             description: "uv 优先 · 环境与已安装包",
             icon: || icons::icon_python(),
             group: GROUP_RUNTIME,
@@ -25,9 +24,9 @@ pub fn registry() -> Vec<PluginMeta> {
         },
         PluginMeta {
             id: "jdk",
-            name: "JDK 管理",
+            name: "Java",
             description: "多版本归档安装 · JAVA_HOME 切换",
-            icon: || icons::icon_openjdk(),
+            icon: || icons::icon_java(),
             group: GROUP_RUNTIME,
             order: 30,
             built: true,
@@ -43,9 +42,9 @@ pub fn registry() -> Vec<PluginMeta> {
         },
         PluginMeta {
             id: "mysql",
-            name: "MySQL 服务",
+            name: "MySQL",
             description: "离线 zip 部署 · WinSW 服务管理（多版本共存）",
-            icon: || icons::icon_mysql().large(),
+            icon: || icons::icon_mysql_pure(),
             group: GROUP_STORAGE,
             order: 40,
             built: true,

@@ -60,6 +60,12 @@ impl JdkPanel {
                     .items_center()
                     .gap(px(SPACE_2))
                     .child(
+                        Button::new("maven")
+                        .outline()
+                        .icon(icons::icon_maven())
+                        .label("Maven")
+                    )
+                    .child(
                         Button::new("jdk-open-zip-dialog")
                             .outline()
                             // .small()

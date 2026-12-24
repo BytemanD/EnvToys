@@ -10,13 +10,19 @@ use gpui_kit::prelude::*;
 use gpui_kit::px;
 use gpui_kit::*;
 
-use simpleicons_rs::{SIOPENJDK, SIGITHUB, SIMYSQL, SIPYTHON};
+use simpleicons_rs::{SIGITHUB, SIMYSQL, SIOPENJDK, SIPYTHON};
 
-const APP_LOGO: &[u8] = include_bytes!("../../logo/envtoys-horizontal.svg");
 const BRAND_GITHUB: &[u8] = SIGITHUB.svg.as_bytes();
 const BRAND_PYTHON: &[u8] = SIPYTHON.svg.as_bytes();
 const BRAND_OPENJDK: &[u8] = SIOPENJDK.svg.as_bytes();
 const BRAND_MYSQL: &[u8] = SIMYSQL.svg.as_bytes();
+
+const APP_LOGO: &[u8] = include_bytes!("../../logo/envtoys-horizontal.svg");
+
+const BRAND_JAVA: &[u8] = include_bytes!("../../assets/icons/java.svg");
+const BRAND_NACOS: &[u8] = include_bytes!("../../assets/icons/nacos.svg");
+const BRAND_MYSQL_PURE: &[u8] = include_bytes!("../../assets/icons/mysql-pure.svg");
+const BRAND_APACHE_MAVEN: &[u8] = include_bytes!("../../assets/icons/apache-maven.svg");
 
 /// 横向品牌组合（图标 + 文字），按宽度等比缩放（原始比例 720×256）。
 pub fn app_logo(cx: &App, width: f32) -> impl IntoElement {
@@ -40,7 +46,7 @@ pub fn icon_openjdk() -> Icon {
 }
 
 pub fn icon_nacos() -> Icon {
-    Icon::new(IconName::Server)
+    Icon::default().text_color(rgb(0x4190ff)).data(BRAND_NACOS)
 }
 
 pub fn icon_mysql() -> Icon {
@@ -97,4 +103,18 @@ pub fn icon_stopped() -> Icon {
 
 pub fn icon_archive() -> Icon {
     Icon::new(IconName::Archive)
+}
+
+pub fn icon_mysql_pure() -> Icon {
+    Icon::default()
+        .text_color(rgb(0x00546b))
+        .data(BRAND_MYSQL_PURE)
+}
+
+pub fn icon_java() -> Icon {
+    Icon::default().text_color(rgb(0x5382A1)).data(BRAND_JAVA)
+}
+
+pub fn icon_maven() -> Icon {
+    Icon::default().data(BRAND_APACHE_MAVEN)
 }
