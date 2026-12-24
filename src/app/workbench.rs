@@ -377,7 +377,7 @@ impl Workbench {
 
         Sidebar::new("workbench-sidebar")
             .collapsible(SidebarCollapsible::None)
-            .w(px(216.))
+            .w(px(186.))
             .header(
                 v_flex().flex_1().child(
                     Input::new(&self.search_input)

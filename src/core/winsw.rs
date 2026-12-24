@@ -3,12 +3,12 @@
 //! Nacos、MySQL 等由 WinSW 托管的服务模块统一复用这里的类型与判定逻辑，
 //! 避免各插件重复实现 status 文本解析、XML 转义与启停轮询收敛。
 
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::core::command::{CommandOutput, run_command_text_status, run_command_with_timeout};
+use crate::core::download::{DownloadPolicy, download_to_file};
 use crate::core::gh_proxy::download_candidates;
 
 /// WinSW 可执行文件名：固定放在存储根目录下，不再由用户手工指定。
@@ -25,51 +25,21 @@ pub fn ensure_winsw(storage_root: &Path, proxy_enabled: bool) -> Result<PathBuf,
     if target.is_file() {
         return Ok(target);
     }
-    fs::create_dir_all(storage_root)
-        .map_err(|err| format!("创建存储根目录失败：{err}"))?;
+    fs::create_dir_all(storage_root).map_err(|err| format!("创建存储根目录失败：{err}"))?;
 
     let temp = storage_root.join(format!(".{WINSW_FILE_NAME}.download"));
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(15))
-        .timeout_read(Duration::from_secs(120))
-        .build();
-    let mut errors: Vec<String> = Vec::new();
-    for (idx, url) in download_candidates(WINSW_DOWNLOAD_URL, proxy_enabled)
-        .into_iter()
-        .enumerate()
-    {
-        tracing::info!(attempt = idx + 1, url, "winsw download: trying candidate");
-        let result = agent
-            .get(&url)
-            .call()
-            .map_err(|err| err.to_string())
-            .and_then(|response| write_body(response.into_reader(), &temp));
-        match result {
-            Ok(size) if size >= WINSW_MIN_BYTES => {
-                fs::rename(&temp, &target)
-                    .map_err(|err| format!("保存 WinSW 失败：{err}"))?;
-                tracing::info!(size, path = %target.display(), "winsw download: completed");
-                return Ok(target);
-            }
-            Ok(size) => {
-                let _ = fs::remove_file(&temp);
-                errors.push(format!("{url}: 返回内容过小（{size} 字节）"));
-            }
-            Err(err) => {
-                let _ = fs::remove_file(&temp);
-                errors.push(format!("{url}: {err}"));
-            }
-        }
-    }
-    tracing::error!(errors = %errors.join("；"), "winsw download: all candidates failed");
-    Err(format!("自动下载 WinSW 失败：{}", errors.join("；")))
-}
-
-fn write_body(mut reader: impl io::Read, dest: &Path) -> Result<u64, String> {
-    let mut file = File::create(dest).map_err(|err| format!("创建临时文件失败：{err}"))?;
-    let size = io::copy(&mut reader, &mut file).map_err(|err| format!("写入 WinSW 失败：{err}"))?;
-    file.flush().map_err(|err| format!("落盘 WinSW 失败：{err}"))?;
-    Ok(size)
+    // 单文件只有十几 MB：卡死检测放宽到 30 秒，不做低速判定，体积兜底防错误页。
+    let policy = DownloadPolicy {
+        stall_window: Some(Duration::from_secs(30)),
+        min_bytes: WINSW_MIN_BYTES,
+        ..DownloadPolicy::timeouts(Duration::from_secs(15), Duration::from_secs(120))
+    };
+    let candidates = download_candidates(WINSW_DOWNLOAD_URL, proxy_enabled);
+    let outcome = download_to_file(&candidates, &temp, &policy)
+        .map_err(|err| format!("自动下载 WinSW 失败：{err}"))?;
+    fs::rename(&temp, &target).map_err(|err| format!("保存 WinSW 失败：{err}"))?;
+    tracing::info!(size = outcome.size, path = %target.display(), "winsw download: completed");
+    Ok(target)
 }
 
 /// WinSW 命令超时（部署安装给 90 秒，卸载 60 秒，状态查询 15 秒）。

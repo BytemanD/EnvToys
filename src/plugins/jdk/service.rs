@@ -7,7 +7,7 @@
 
 use std::env;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -16,6 +16,7 @@ use zip::ZipArchive;
 
 use crate::core::archive::{common_top_dir, extract_zip, remove_dir_tree};
 use crate::core::command::run_command_with_timeout;
+use crate::core::download::{DownloadPolicy, download_to_file};
 use crate::core::gh_proxy::download_candidates;
 use crate::core::service_config::ServiceConfig;
 use crate::core::user_env::{self, UserEnvOutcome};
@@ -138,11 +139,6 @@ impl JdkService {
             let (size, hash) = hash_file(&path)?;
             (path, size, hash, false)
         } else {
-            let agent = ureq::AgentBuilder::new()
-                .timeout_connect(DOWNLOAD_CONNECT_TIMEOUT)
-                .timeout_read(DOWNLOAD_READ_TIMEOUT)
-                .timeout_write(DOWNLOAD_READ_TIMEOUT)
-                .build();
             let proxy_enabled = ServiceConfig::load().gh_proxy_enabled;
             let candidates = download_candidates(release.url.as_str(), proxy_enabled);
             tracing::info!(
@@ -151,7 +147,7 @@ impl JdkService {
                 candidates = candidates.len(),
                 "jdk install: starting download"
             );
-            let (size, hash) = download_to_temp(&agent, &candidates, &temp_zip)?;
+            let (size, hash) = download_to_temp(&candidates, &temp_zip)?;
             cleanup.push(temp_zip.clone());
             (temp_zip, size, hash, true)
         };
@@ -359,90 +355,17 @@ const MIN_BYTES_PER_WINDOW: u64 = 250 * 1024 * 10;
 
 /// 按候选地址顺序下载归档到临时文件，任一候选成功即返回；全部失败才报错。
 /// 单个候选在 `STALL_WINDOW` 内读不到新数据视为卡死；在 `SLOW_WINDOW` 内流量过低视为龟速，
-/// 均中断并回退下一候选。
-fn download_to_temp(
-    agent: &ureq::Agent,
-    candidates: &[String],
-    dest: &Path,
-) -> Result<(u64, String), String> {
-    let mut errors: Vec<String> = Vec::new();
-    for (idx, url) in candidates.iter().enumerate() {
-        tracing::info!(attempt = idx + 1, url, "jdk download: trying candidate");
-        match agent.get(url).call() {
-            Ok(response) => {
-                let mut reader = response.into_reader();
-                match stream_to_file_and_hash(&mut reader, dest, STALL_WINDOW, SLOW_WINDOW, MIN_BYTES_PER_WINDOW) {
-                    Ok(pair) => {
-                        tracing::info!(attempt = idx + 1, size = pair.0, "jdk download: candidate succeeded");
-                        return Ok(pair);
-                    }
-                    Err(err) => {
-                        tracing::warn!(url, error = %err, "jdk download: candidate write/stall/slow failed");
-                        errors.push(format!("{url}: {err}"));
-                    }
-                }
-            }
-            Err(err) => {
-                tracing::warn!(url, error = %err, "jdk download: candidate request failed");
-                errors.push(format!("{url}: {err}"));
-            }
-        }
-    }
-    tracing::error!(errors = %errors.join("；"), "jdk download: all candidates failed");
-    Err(format!("所有下载源均失败：{}", errors.join("；")))
+/// 二者都由 [`crate::core::download`] 统一判定并回退下一候选。
+fn download_to_temp(candidates: &[String], dest: &Path) -> Result<(u64, String), String> {
+    let policy = DownloadPolicy {
+        stall_window: Some(STALL_WINDOW),
+        slow_floor: Some((SLOW_WINDOW, MIN_BYTES_PER_WINDOW)),
+        ..DownloadPolicy::timeouts(DOWNLOAD_CONNECT_TIMEOUT, DOWNLOAD_READ_TIMEOUT)
+    };
+    let outcome = download_to_file(candidates, dest, &policy)?;
+    Ok((outcome.size, outcome.sha256))
 }
 
-/// 流式写入文件并计算 size / SHA-256，避免整包读入内存。
-/// - 相邻两次成功读取间隔超过 `stall_window` 视为卡死；
-/// - 一个 `slow_window` 内累计字节低于 `min_bytes_per_window` 视为龟速；
-/// 二者都返回错误以便切换候选。
-fn stream_to_file_and_hash<R: Read>(
-    reader: &mut R,
-    dest: &Path,
-    stall_window: Duration,
-    slow_window: Duration,
-    min_bytes_per_window: u64,
-) -> Result<(u64, String), String> {
-    let mut file = File::create(dest).map_err(|e| format!("创建临时归档失败: {e}"))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    let mut total = 0u64;
-    let mut last_progress = SystemTime::now();
-    let mut window_start = SystemTime::now();
-    let mut window_bytes = 0u64;
-    loop {
-        let n = reader.read(&mut buf).map_err(|e| format!("读取归档数据失败: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        if SystemTime::now().duration_since(last_progress).unwrap_or_default() > stall_window {
-            return Err(format!(
-                "下载在 {} 秒内无新数据，判定卡死，切换下一镜像",
-                stall_window.as_secs()
-            ));
-        }
-        last_progress = SystemTime::now();
-        hasher.update(&buf[..n]);
-        file.write_all(&buf[..n])
-            .map_err(|e| format!("写入临时归档失败: {e}"))?;
-        total += n as u64;
-        window_bytes += n as u64;
-
-        let elapsed = SystemTime::now().duration_since(window_start).unwrap_or_default();
-        if elapsed >= slow_window {
-            if window_bytes < min_bytes_per_window {
-                let kb_s = (window_bytes as f64 / 1024.0) / elapsed.as_secs_f64().max(1.0);
-                return Err(format!(
-                    "下载速度过低（约 {kb_s:.1} KB/s），判定龟速，切换下一镜像"
-                ));
-            }
-            window_start = SystemTime::now();
-            window_bytes = 0;
-        }
-    }
-    file.flush().map_err(|e| format!("刷新临时归档失败: {e}"))?;
-    Ok((total, hex::encode(hasher.finalize())))
-}
 
 pub fn hash_file(path: &Path) -> Result<(u64, String), String> {
     let mut file = File::open(path).map_err(|e| format!("打开归档失败: {e}"))?;
@@ -528,6 +451,7 @@ impl Drop for Cleanup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     use crate::plugins::jdk::models::java_exe_name;
     use zip::write::SimpleFileOptions;
     use zip::ZipWriter;

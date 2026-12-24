@@ -6,7 +6,7 @@
 //! 首次部署执行 `mysqld --initialize-insecure` 初始化 data 目录（root 空密码）。
 
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -15,6 +15,7 @@ use zip::ZipArchive;
 
 pub(crate) use crate::core::archive::{common_top_dir, extract_zip, remove_dir_tree};
 use crate::core::command::{CommandOutput, run_command_with_timeout, spawn_detached};
+use crate::core::download::{DownloadPolicy, download_to_file};
 use crate::core::winsw::{
     ACTION_TIMEOUT, INSTALL_TIMEOUT, STATUS_TIMEOUT, action_args, escape_xml, failed_output,
     first_line, is_not_installed, now_epoch_secs, parse_status, probe_service_status, run_winsw,
@@ -397,40 +398,15 @@ impl MysqlService {
 
 /// 从单个候选地址流式下载并校验体积 / SHA-256。
 fn download_candidate(url: &str, dest: &Path, expected_sha256: Option<&str>) -> Result<(), String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(DOWNLOAD_CONNECT_TIMEOUT)
-        .timeout_read(DOWNLOAD_READ_TIMEOUT)
-        .timeout_write(DOWNLOAD_READ_TIMEOUT)
-        .build();
-    let response = agent
-        .get(url)
-        .call()
-        .map_err(|err| format!("请求失败: {err}"))?;
-    let mut reader = response.into_reader();
-    let mut file = File::create(dest).map_err(|e| format!("创建临时文件失败: {e}"))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 128 * 1024];
-    let mut total = 0u64;
-    loop {
-        let read = reader
-            .read(&mut buf)
-            .map_err(|e| format!("读取响应失败: {e}"))?;
-        if read == 0 {
-            break;
-        }
-        file.write_all(&buf[..read])
-            .map_err(|e| format!("写入临时文件失败: {e}"))?;
-        hasher.update(&buf[..read]);
-        total += read as u64;
-    }
-    drop(file);
-    if total < MIN_ARCHIVE_BYTES {
-        return Err(format!("响应体积过小（{total} 字节），可能为错误页"));
-    }
-    let actual = hex::encode(hasher.finalize());
+    let policy = DownloadPolicy {
+        min_bytes: MIN_ARCHIVE_BYTES,
+        ..DownloadPolicy::timeouts(DOWNLOAD_CONNECT_TIMEOUT, DOWNLOAD_READ_TIMEOUT)
+    };
+    let outcome = download_to_file(std::slice::from_ref(&url.to_string()), dest, &policy)?;
     if let Some(expected) = expected_sha256
-        && actual != expected.to_ascii_lowercase()
+        && outcome.sha256 != expected.to_ascii_lowercase()
     {
+        let _ = fs::remove_file(dest);
         return Err("SHA-256 校验失败：归档可能损坏或被篡改".into());
     }
     Ok(())

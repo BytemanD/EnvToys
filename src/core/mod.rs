@@ -1,6 +1,7 @@
 pub mod archive;
 pub mod command;
 pub mod db;
+pub mod download;
 pub mod elevation;
 pub mod gh_proxy;
 pub mod log;

@@ -58,12 +58,6 @@ impl PipPanel {
                     .gap(px(SPACE_1))
                     .items_center()
                     .child(
-                        Button::new("refresh-envs")
-                            .ghost()
-                            .icon(icons::icon_refresh())
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_envs(cx))),
-                    )
-                    .child(
                         Button::new("import-env")
                             .ghost()
                             .small()
@@ -121,6 +115,13 @@ impl PipPanel {
                     .child("当前环境"),
             )
             .child(self.render_env_selector(cx))
+            .child(div().flex_1())
+            .child(
+                Button::new("refresh-envs")
+                    .ghost()
+                    .icon(icons::icon_refresh())
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_envs(cx))),
+            )
             .into_any_element()
     }
 

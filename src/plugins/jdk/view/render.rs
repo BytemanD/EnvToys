@@ -6,8 +6,8 @@ use gpui_kit::component::{
 };
 
 use crate::components::design::{
-    EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, StatusBadge, TEXT_BASE,
-    TEXT_LG, TEXT_SM, TEXT_XS, TopProgress, tabular_nums,
+    EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, StatusBadge,
+    TEXT_BASE, TEXT_LG, TEXT_SM, TEXT_XS, TopProgress, tabular_nums,
 };
 use crate::components::{SectionCard, icons};
 
@@ -25,7 +25,6 @@ impl JdkPanel {
                     .p(px(SPACE_4))
                     .gap(px(SPACE_3))
                     .child(self.render_header(cx))
-                    .child(self.render_sources(cx))
                     .child(self.render_catalog(cx))
                     .child(self.render_installed(cx)),
             )
@@ -33,8 +32,14 @@ impl JdkPanel {
             .into_any_element()
     }
 
-    /// 页头：模块标题、说明与刷新入口。
+    /// 页头：模块标题、说明，以及两个低频离线入口 + 刷新。
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.pending.is_some();
+        let installing_zip = self
+            .pending
+            .as_deref()
+            .is_some_and(|key| key.starts_with("local-"));
+        let importing = self.pending.as_deref() == Some("__import__");
         h_flex()
             .items_center()
             .justify_between()
@@ -42,12 +47,7 @@ impl JdkPanel {
             .child(
                 v_flex()
                     .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(TEXT_LG))
-                            .font_medium()
-                            .child("JDK 管理"),
-                    )
+                    .child(div().text_size(px(TEXT_LG)).font_medium().child("JDK 管理"))
                     .child(
                         div()
                             .text_size(px(TEXT_SM))
@@ -56,112 +56,41 @@ impl JdkPanel {
                     ),
             )
             .child(
-                Button::new("jdk-refresh")
-                    .ghost()
-                    .icon(icons::icon_refresh())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.refresh_installs();
-                        cx.notify();
-                    })),
-            )
-            .into_any_element()
-    }
-
-    /// 两条纳管路径并列：托管安装（复制归档目录）与引用本机（只登记路径）。
-    fn render_sources(&self, cx: &mut Context<Self>) -> AnyElement {
-        let busy = self.pending.is_some();
-        let installing_zip = self
-            .pending
-            .as_deref()
-            .is_some_and(|key| key.starts_with("local-"));
-        let importing = self.pending.as_deref() == Some("__import__");
-        let picked_name = self
-            .picked_zip
-            .as_ref()
-            .and_then(|p| p.file_name().and_then(|n| n.to_str()))
-            .map(str::to_string);
-        let muted = cx.theme().muted_foreground;
-
-        h_flex()
-            .gap(px(SPACE_3))
-            .items_stretch()
-            .child(
-                SectionCard::new("jdk-install-zip")
-                    .flex_1()
-                    .min_w_0()
-                    .title("从 zip 安装")
+                h_flex()
+                    .items_center()
+                    .gap(px(SPACE_2))
                     .child(
-                        h_flex()
-                            .gap(px(SPACE_2))
-                            .items_center()
-                            .child(
-                                Button::new("jdk-pick-zip")
-                                    .outline()
-                                    .small()
-                                    .icon(icons::icon_archive())
-                                    .label("选择 zip")
-                                    .disabled(busy)
-                                    .on_click(cx.listener(|this, _, _, cx| this.pick_zip(cx))),
-                            )
-                            .child(match picked_name {
-                                Some(name) => div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(TEXT_SM))
-                                    .text_ellipsis()
-                                    .child(name)
-                                    .into_any_element(),
-                                None => div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(TEXT_XS))
-                                    .text_color(muted)
-                                    .text_ellipsis()
-                                    .child("任意厂商 JDK zip（Oracle / Temurin / Corretto）")
-                                    .into_any_element(),
-                            }),
-                    )
-                    .child(Input::new(&self.sha_input).small())
-                    .child(div().flex_1())
-                    .child(h_flex().justify_end().child(
-                        Button::new("jdk-install-local")
-                            .primary()
-                            .small()
-                            .label(if installing_zip { "安装中" } else { "安装本地 zip" })
-                            .disabled(busy || self.picked_zip.is_none())
+                        Button::new("jdk-open-zip-dialog")
+                            .outline()
+                            // .small()
+                            .icon(icons::icon_archive())
+                            .label(if installing_zip {
+                                "安装中"
+                            } else {
+                                "离线安装"
+                            })
+                            .disabled(busy)
                             .when(installing_zip, |button| {
                                 button.child(Spinner::new().xsmall())
                             })
-                            .on_click(cx.listener(|this, _, _, cx| this.install_local_zip(cx))),
-                    )),
-            )
-            .child(
-                SectionCard::new("jdk-import-local")
-                    .flex_1()
-                    .min_w_0()
-                    .title("引用本机 JDK")
-                    .child(
-                        div()
-                            .text_size(px(TEXT_XS))
-                            .text_color(muted)
-                            .child("适用于安装器安装或手动解压的 JDK：读取目录下的 bin\\java.exe，登记 JAVA_HOME。"),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_install_zip_dialog(window, cx)
+                            })),
                     )
                     .child(
-                        div()
-                            .text_size(px(TEXT_XS))
-                            .text_color(muted)
-                            .child("不复制、不移动文件；移除记录不会影响本机 JDK。"),
-                    )
-                    .child(div().flex_1())
-                    .child(h_flex().justify_end().child(
                         Button::new("jdk-import-local-btn")
-                            .primary()
-                            .small()
-                            .label(if importing { "识别中" } else { "导入本机 JDK" })
+                            .outline()
+                            // .small()
+                            .icon(icons::icon_folder())
+                            .label(if importing {
+                                "识别中"
+                            } else {
+                                "引用本机 JDK"
+                            })
                             .disabled(busy)
                             .when(importing, |button| button.child(Spinner::new().xsmall()))
                             .on_click(cx.listener(|this, _, _, cx| this.import_local(cx))),
-                    )),
+                    ),
             )
             .into_any_element()
     }
@@ -223,7 +152,6 @@ impl JdkPanel {
                 Button::new("jdk-refresh-catalog")
                     .ghost()
                     .icon(icons::icon_refresh())
-                    .label("刷新目录")
                     .disabled(busy || self.catalog_loading)
                     .on_click(cx.listener(|this, _, _, cx| this.load_releases(cx))),
             )
@@ -259,27 +187,36 @@ impl JdkPanel {
 
     fn render_catalog_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if self.catalog_loading && self.releases.is_empty() {
-            return vec![div().py(px(SPACE_2)).child(ListSkeleton::new(4)).into_any_element()];
+            return vec![
+                div()
+                    .py(px(SPACE_2))
+                    .child(ListSkeleton::new(4))
+                    .into_any_element(),
+            ];
         }
         if let Some(err) = &self.catalog_error {
-            return vec![div()
-                .mt(px(SPACE_1))
-                .px(px(SPACE_3))
-                .py(px(SPACE_2))
-                .rounded(px(RADIUS_SM))
-                .bg(cx.theme().warning.opacity(0.10))
-                .border_1()
-                .border_color(cx.theme().warning.opacity(0.25))
-                .text_size(px(TEXT_SM))
-                .text_color(cx.theme().warning)
-                .child(format!("{err}（仍可从本地 zip 安装）"))
-                .into_any_element()];
+            return vec![
+                div()
+                    .mt(px(SPACE_1))
+                    .px(px(SPACE_3))
+                    .py(px(SPACE_2))
+                    .rounded(px(RADIUS_SM))
+                    .bg(cx.theme().warning.opacity(0.10))
+                    .border_1()
+                    .border_color(cx.theme().warning.opacity(0.25))
+                    .text_size(px(TEXT_SM))
+                    .text_color(cx.theme().warning)
+                    .child(format!("{err}（仍可从本地 zip 安装）"))
+                    .into_any_element(),
+            ];
         }
         if self.releases.is_empty() {
-            return vec![EmptyState::new("暂无可安装版本")
-                .description("切换上方主版本或点击「刷新目录」重试")
-                .compact()
-                .into_any_element()];
+            return vec![
+                EmptyState::new("暂无可安装版本")
+                    .description("切换上方主版本或点击「刷新目录」重试")
+                    .compact()
+                    .into_any_element(),
+            ];
         }
         self.releases
             .iter()
@@ -350,12 +287,21 @@ impl JdkPanel {
             .min_h_0()
             .title("已安装 / 已导入的 JDK")
             .trailing(
-                Button::new("jdk-apply-nacos")
-                    .outline()
-                    .small()
-                    .label("默认JDK应用到系统")
-                    .disabled(self.installs.is_empty())
-                    .on_click(cx.listener(|this, _, _, cx| this.apply_to_nacos(cx))),
+                h_flex().gap(px(SPACE_2)).child(
+                    Button::new("jdk-apply-nacos")
+                        .outline()
+                        .label("默认JDK应用到系统")
+                        .disabled(self.installs.is_empty())
+                        .on_click(cx.listener(|this, _, _, cx| this.apply_to_nacos(cx))),
+                ).child(
+                    Button::new("jdk-refresh")
+                        .ghost()
+                        .icon(icons::icon_refresh())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.refresh_installs();
+                            cx.notify();
+                        })),
+                )
             )
             .child(
                 h_flex()
@@ -380,10 +326,12 @@ impl JdkPanel {
 
     fn render_installed_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if self.installs.is_empty() {
-            return vec![EmptyState::new("尚未安装 JDK")
-                .description("从上方在线版本安装、选择本地 zip，或导入本机已有 JDK")
-                .compact()
-                .into_any_element()];
+            return vec![
+                EmptyState::new("尚未安装 JDK")
+                    .description("从上方在线版本安装、选择本地 zip，或导入本机已有 JDK")
+                    .compact()
+                    .into_any_element(),
+            ];
         }
         self.installs
             .iter()
@@ -498,13 +446,7 @@ impl JdkPanel {
                             .when(self.pending.is_some() || self.catalog_loading, |this| {
                                 this.child(Spinner::new().xsmall())
                             })
-                            .child(
-                                div()
-                                    .w(px(6.))
-                                    .h(px(6.))
-                                    .rounded_full()
-                                    .bg(status_color),
-                            )
+                            .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(status_color))
                             .child(
                                 div()
                                     .text_size(px(TEXT_SM))

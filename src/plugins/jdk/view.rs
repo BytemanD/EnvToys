@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable,
+    ActiveTheme as _, Disableable, Sizable, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputState},
@@ -18,6 +18,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Window, div, px};
 
+use crate::components::design::{SPACE_2, SPACE_3, TEXT_SM, TEXT_XS};
+use crate::components::icons;
 use crate::plugins::jdk::feed::{self, MIN_MAJOR};
 use crate::plugins::jdk::models::{JdkInstall, JdkRelease, parse_major, size_label};
 use crate::plugins::jdk::service::JdkService;
@@ -184,10 +186,7 @@ impl JdkPanel {
         if let Some(path) = picked {
             self.picked_zip = Some(path.clone());
             self.set_status(
-                format!(
-                    "已选择 {}，可填 SHA-256 后点「安装本地 zip」",
-                    path.display()
-                ),
+                format!("已选择 {}，可填 SHA-256 后点「安装」", path.display()),
                 StatusTone::Info,
             );
             cx.notify();
@@ -342,6 +341,132 @@ impl JdkPanel {
             });
         })
         .detach();
+    }
+
+    /// 「导入 zip」弹窗：低频入口，参数（归档、SHA-256、目标目录）都在弹窗里确认。
+    fn open_install_zip_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        let weak = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _window, _cx| {
+            let weak_content = weak.clone();
+            dialog
+                .title("从 zip 安装 JDK")
+                .width(px(520.))
+                .content(move |body, _window, cx| {
+                    let snapshot = weak_content.upgrade().map(|entity| entity.read(cx));
+                    let picked = snapshot.as_ref().and_then(|panel| panel.picked_zip.clone());
+                    let busy = snapshot
+                        .as_ref()
+                        .map(|panel| panel.pending.is_some())
+                        .unwrap_or(false);
+                    let install_root = snapshot
+                        .as_ref()
+                        .map(|panel| panel.service.install_root().to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let muted = cx.theme().muted_foreground;
+                    let picked_name = picked
+                        .as_ref()
+                        .and_then(|path| path.file_name())
+                        .and_then(|name| name.to_str())
+                        .map(str::to_string);
+
+                    let weak_pick = weak_content.clone();
+                    let weak_install = weak_content.clone();
+
+                    let mut content = body.gap(px(SPACE_3)).child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(SPACE_2))
+                            .child(
+                                v_flex()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(TEXT_XS))
+                                            .text_color(muted)
+                                            .child("安装目录"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(TEXT_XS))
+                                            .text_ellipsis()
+                                            .child(install_root),
+                                    ),
+                            )
+                            .child(
+                                Button::new("jdk-dialog-pick")
+                                    .outline()
+                                    .small()
+                                    .icon(icons::icon_archive())
+                                    .label("选择 zip")
+                                    .disabled(busy)
+                                    .on_click(move |_event, _window, cx| {
+                                        if let Some(panel) = weak_pick.upgrade() {
+                                            panel.update(cx, |panel, cx| panel.pick_zip(cx));
+                                        }
+                                    }),
+                            )
+                            .child(match picked_name {
+                                Some(name) => div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(TEXT_SM))
+                                    .text_ellipsis()
+                                    .child(name)
+                                    .into_any_element(),
+                                None => div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(TEXT_XS))
+                                    .text_color(muted)
+                                    .text_ellipsis()
+                                    .child("任意厂商 JDK zip（Temurin / Corretto / Oracle）")
+                                    .into_any_element(),
+                            }),
+                    );
+
+                    if let Some(panel) = snapshot.as_ref() {
+                        content = content.child(Input::new(&panel.sha_input).small());
+                    }
+                    content = content
+                        .child(
+                            div()
+                                .text_size(px(TEXT_XS))
+                                .text_color(muted)
+                                .child("SHA-256 可选：留空跳过校验，填写则必须是 64 位十六进制。"),
+                        )
+                        .child(
+                            h_flex()
+                                .justify_end()
+                                .gap(px(SPACE_2))
+                                .child(
+                                    Button::new("jdk-dialog-cancel")
+                                        .outline()
+                                        .small()
+                                        .label("取消")
+                                        .on_click(|_event, window, cx| window.close_dialog(cx)),
+                                )
+                                .child(
+                                    Button::new("jdk-dialog-install")
+                                        .primary()
+                                        .small()
+                                        .label("安装")
+                                        .disabled(busy || picked.is_none())
+                                        .on_click(move |_event, window, cx| {
+                                            if let Some(panel) = weak_install.upgrade() {
+                                                panel.update(cx, |panel, cx| {
+                                                    panel.install_local_zip(cx)
+                                                });
+                                            }
+                                            window.close_dialog(cx);
+                                        }),
+                                ),
+                        );
+                    content
+                })
+        });
     }
 
     /// 切换默认 JDK，并把结果同步到用户级 `JAVA_HOME` / PATH。
