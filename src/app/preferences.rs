@@ -1,16 +1,13 @@
 //! 应用偏好面板：主题模式、强调配色与通用服务运行环境配置，持久化到 SQLite 并即时应用。
 
 use gpui_kit::component::theme::{Theme, ThemeMode};
-use gpui_kit::component::{
-    ActiveTheme as _, Sizable,
-    button::Button,
-    h_flex,
-};
+use gpui_kit::component::{Sizable, button::Button, h_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, SharedString, WeakEntity, Window, div, px};
+use gpui_kit::{AnyElement, Context, SharedString, WeakEntity, Window, px};
 
 use crate::app::apply_neutral_palette;
-use crate::components::design::{SPACE_2, TEXT_XS};
+use crate::components::design::SPACE_2;
+use crate::components::typography::caption;
 use crate::core::paths::AppPaths;
 use crate::core::preferences::{
     PreferencesStore, PrefThemeMode, accent_palette, apply_accent,
@@ -136,18 +133,11 @@ pub(crate) fn service_path_row(
     field: ServiceField,
     id: &'static str,
     weak: WeakEntity<PreferencesPanel>,
-    cx: &mut App,
 ) -> AnyElement {
     h_flex()
         .gap(px(SPACE_2))
         .items_center()
-        .child(
-            div()
-                .flex_1()
-                .text_size(px(TEXT_XS))
-                .text_color(cx.theme().muted_foreground)
-                .child(placeholder_or(&value)),
-        )
+        .child(caption(placeholder_or(&value)).flex_1())
         .child(
             Button::new(id)
                 .outline()

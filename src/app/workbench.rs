@@ -20,6 +20,7 @@ use gpui_kit::prelude::*;
 
 use crate::app::preferences::PreferencesPanel;
 use crate::components::icons;
+use crate::components::typography::{caption, title};
 use crate::app::settings::SettingsPanel;
 use crate::core::elevation::is_elevated;
 use crate::core::module_prefs::{ModulePref, ModulePrefStore, ModulePrefsState};
@@ -319,7 +320,7 @@ impl Workbench {
             .border_color(color.opacity(0.25))
             .text_color(color)
             .child(icon.size(px(12.)))
-            .child(div().text_size(px(11.)).font_medium().child(label))
+            .child(caption(label).font_medium())
             .into_any_element()
     }
 
@@ -416,7 +417,7 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn render_placeholder(&self, meta: &PluginMeta, cx: &mut Context<Self>) -> AnyElement {
+    fn render_placeholder(&self, meta: &PluginMeta, _cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .size_full()
             .items_center()
@@ -424,20 +425,12 @@ impl Workbench {
             .gap_2()
             .p_4()
             .child((meta.icon)().large())
-            .child(div().text_lg().child(meta.name))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(meta.description),
-            )
+            .child(title(meta.name))
+            .child(caption(meta.description))
             .child(Tag::secondary().child(div().child("占位模块")))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("业务功能后置，当前版本仅展示界面布局与导航。"),
-            )
+            .child(caption(
+                "业务功能后置，当前版本仅展示界面布局与导航。",
+            ))
             .into_any_element()
     }
 

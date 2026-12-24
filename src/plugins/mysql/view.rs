@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable, Sizable, StyledExt as _,
+    ActiveTheme as _, Disableable, Sizable,
     button::{Button, ButtonVariants as _},
     dialog::{DialogAction, DialogClose, DialogFooter},
     h_flex,
@@ -26,8 +26,9 @@ use gpui_kit::{AnyElement, Context, Entity, Subscription, Window, div, px};
 
 use crate::components::design::{
     EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SharedRowSelection,
-    TEXT_BASE, TEXT_LG, TEXT_SM, TEXT_XS, TopProgress, row_selection,
+    TopProgress, row_selection,
 };
+use crate::components::typography::{body, caption, label, muted, section_title, subtitle, title};
 use crate::components::{SectionCard, icons};
 use crate::core::elevation::is_elevated;
 use crate::core::winsw::{

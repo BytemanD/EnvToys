@@ -10,3 +10,7 @@ pub mod typography;
 
 pub use design::{EmptyState, ListSkeleton, StatusBadge};
 pub use section_card::SectionCard;
+pub use typography::{
+    TextRole, Typography, body, caption, h1, h2, h3, h4, label, muted, section_title, subtitle,
+    text, title,
+};

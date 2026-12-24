@@ -2,7 +2,8 @@
 
 use super::*;
 
-use crate::components::design::{RADIUS_SM, SPACE_2, SPACE_3, TEXT_SM};
+use crate::components::design::{RADIUS_SM, SPACE_2, SPACE_3};
+use crate::components::typography::muted;
 
 impl PipPanel {
     /// 升级当前选中的包前弹出确认框。
@@ -47,8 +48,8 @@ impl PipPanel {
             dialog
                 .title("确认升级包")
                 .width(px(440.))
-                .content(move |body, _window, cx| {
-                    body.gap(px(SPACE_3))
+                .content(move |content, _window, cx| {
+                    content.gap(px(SPACE_3))
                         .child(
                             div()
                                 .px(px(SPACE_3))
@@ -57,18 +58,11 @@ impl PipPanel {
                                 .bg(cx.theme().accent.opacity(0.10))
                                 .border_1()
                                 .border_color(cx.theme().accent.opacity(0.25))
-                                .text_size(px(TEXT_SM))
-                                .text_color(cx.theme().foreground)
-                                .child(format!(
+                                .child(muted(format!(
                                     "将把 {name_content} 从 {current_content} 升级到 {latest_content}。"
-                                )),
+                                )).color(cx.theme().foreground)),
                         )
-                        .child(
-                            div()
-                                .text_size(px(TEXT_SM))
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("环境：{env_name_content}")),
-                        )
+                        .child(muted(format!("环境：{env_name_content}")))
                 })
                 .footer(
                     DialogFooter::new()
@@ -126,8 +120,8 @@ impl PipPanel {
             dialog
                 .title("确认卸载包")
                 .width(px(440.))
-                .content(move |body, _window, cx| {
-                    body.gap(px(SPACE_3))
+                .content(move |content, _window, cx| {
+                    content.gap(px(SPACE_3))
                         .child(
                             div()
                                 .px(px(SPACE_3))
@@ -136,18 +130,11 @@ impl PipPanel {
                                 .bg(cx.theme().danger.opacity(0.10))
                                 .border_1()
                                 .border_color(cx.theme().danger.opacity(0.25))
-                                .text_size(px(TEXT_SM))
-                                .text_color(cx.theme().danger)
-                                .child(format!(
+                                .child(muted(format!(
                                     "将卸载包 {name_content}（{version_content}），此操作不可恢复。"
-                                )),
+                                )).color(cx.theme().danger)),
                         )
-                        .child(
-                            div()
-                                .text_size(px(TEXT_SM))
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("环境：{env_name_content}")),
-                        )
+                        .child(muted(format!("环境：{env_name_content}")))
                 })
                 .footer(
                     DialogFooter::new()

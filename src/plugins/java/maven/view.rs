@@ -18,7 +18,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Subscription, Window, div, px};
 
-use crate::components::design::{SPACE_2, SPACE_3, TEXT_SM, TEXT_XS, SharedRowSelection, row_selection};
+use crate::components::design::{SPACE_2, SPACE_3, SharedRowSelection, row_selection};
+use crate::components::typography::{caption, label, muted};
 use crate::components::icons;
 use crate::plugins::java::maven::feed;
 use crate::plugins::java::maven::models::{
@@ -471,7 +472,7 @@ impl MavenPanel {
                         .as_ref()
                         .map(|panel| panel.service.install_root().to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    let muted = cx.theme().muted_foreground;
+                    let muted_fg = cx.theme().muted_foreground;
                     let picked_name = picked
                         .as_ref()
                         .and_then(|path| path.file_name())
@@ -488,18 +489,8 @@ impl MavenPanel {
                             .child(
                                 v_flex()
                                     .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .text_size(px(TEXT_XS))
-                                            .text_color(muted)
-                                            .child("安装目录"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(TEXT_XS))
-                                            .text_ellipsis()
-                                            .child(install_root),
-                                    ),
+                                    .child(caption("安装目录").color(muted_fg))
+                                    .child(caption(install_root).truncate()),
                             )
                             .child(
                                 Button::new("maven-dialog-pick")
@@ -515,20 +506,16 @@ impl MavenPanel {
                                     }),
                             )
                             .child(match picked_name {
-                                Some(name) => div()
+                                Some(name) => muted(name)
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(TEXT_SM))
-                                    .text_ellipsis()
-                                    .child(name)
+                                    .truncate()
                                     .into_any_element(),
-                                None => div()
+                                None => caption("apache-maven-*-bin.zip")
+                                    .color(muted_fg)
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(TEXT_XS))
-                                    .text_color(muted)
-                                    .text_ellipsis()
-                                    .child("apache-maven-*-bin.zip")
+                                    .truncate()
                                     .into_any_element(),
                             }),
                     );
@@ -537,12 +524,7 @@ impl MavenPanel {
                         content = content.child(Input::new(&panel.sha_input).small());
                     }
                     content = content
-                        .child(
-                            div()
-                                .text_size(px(TEXT_XS))
-                                .text_color(muted)
-                                .child("SHA-512 可选：留空跳过校验，填写则必须是 128 位十六进制。"),
-                        )
+                        .child(caption("SHA-512 可选：留空跳过校验，填写则必须是 128 位十六进制。").color(muted_fg))
                         .child(
                             h_flex()
                                 .justify_end()
@@ -610,7 +592,7 @@ impl MavenPanel {
                     };
                     let path = panel.service.settings_file().to_string_lossy().into_owned();
                     let backup_exists = panel.service.settings_backup_file().is_file();
-                    let muted = cx.theme().muted_foreground;
+                    let muted_fg = cx.theme().muted_foreground;
                     let weak_reload = weak_content.clone();
                     let weak_save = weak_content.clone();
                     let weak_backup = weak_content.clone();
@@ -647,27 +629,22 @@ impl MavenPanel {
                         .child(
                             v_flex()
                                 .gap(px(2.))
-                                .child(
-                                    div()
-                                        .text_size(px(TEXT_XS))
-                                        .text_color(muted)
-                                        .child("用户级配置文件（保存前自动备份为 .xml.bak）"),
-                                )
-                                .child(div().text_size(px(TEXT_XS)).text_ellipsis().child(path)),
+                                .child(caption("用户级配置文件（保存前自动备份为 .xml.bak）").color(muted_fg))
+                                .child(caption(path).truncate()),
                         )
                         .child(
                             h_flex()
                                 .items_center()
                                 .justify_between()
                                 .gap(px(SPACE_2))
-                                .child(div().text_size(px(TEXT_SM)).child("镜像预设"))
+                                .child(label("镜像预设"))
                                 .child(presets),
                         )
                         .child(
                             h_flex()
                                 .items_center()
                                 .gap(px(SPACE_2))
-                                .child(div().text_size(px(TEXT_SM)).w(px(84.)).child("本地仓库"))
+                                .child(label("本地仓库").w(px(84.)))
                                 .child(Input::new(&panel.settings_repo).small().flex_1())
                                 .child(
                                     Button::new("maven-settings-generate")
@@ -689,12 +666,7 @@ impl MavenPanel {
                         )
                         .child(Textarea::new(&panel.settings_text).h(px(260.)).bordered(true))
                         .when_some(panel.settings_error.clone(), |this, err| {
-                            this.child(
-                                div()
-                                    .text_size(px(TEXT_XS))
-                                    .text_color(cx.theme().danger)
-                                    .child(err),
-                            )
+                            this.child(caption(err).color(cx.theme().danger))
                         })
                         .child(
                             h_flex()

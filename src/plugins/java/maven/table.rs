@@ -13,9 +13,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Div, Stateful, WeakEntity, Window, div, px};
 
-use crate::components::design::{
-    SharedRowSelection, StatusBadge, TEXT_BASE, TEXT_SM, TEXT_XS, table_row, tabular_nums,
-};
+use crate::components::design::{SharedRowSelection, StatusBadge, table_row};
+use crate::components::typography::{body, caption, muted};
 use crate::plugins::java::jdk::models::size_label;
 use crate::plugins::java::maven::feed;
 use crate::plugins::java::maven::view::MavenPanel;
@@ -78,8 +77,7 @@ impl TableDelegate for MavenCatalogTableDelegate {
         let Some(panel_entity) = self.panel.upgrade() else {
             return div().into_any_element();
         };
-        panel_entity.read_with(cx, |panel, app| {
-            let theme = app.theme();
+        panel_entity.read_with(cx, |panel, _app| {
             let Some(release) = panel.visible_releases().get(row_ix).cloned() else {
                 return div().into_any_element();
             };
@@ -88,26 +86,15 @@ impl TableDelegate for MavenCatalogTableDelegate {
             let weak = self.panel.clone();
 
             match col_ix {
-                0 => div()
-                    .text_size(px(TEXT_BASE))
-                    .font_medium()
-                    .child(release.display_name())
+                0 => body(release.display_name()).font_medium().into_any_element(),
+                1 => muted(format!("{}.x", release.family))
+                    .tabular()
                     .into_any_element(),
-                1 => div()
-                    .text_size(px(TEXT_SM))
-                    .font_features(tabular_nums())
-                    .child(format!("{}.x", release.family))
+                2 => muted(size_label(release.size))
+                    .tabular()
                     .into_any_element(),
-                2 => div()
-                    .text_size(px(TEXT_SM))
-                    .font_features(tabular_nums())
-                    .child(size_label(release.size))
-                    .into_any_element(),
-                3 => div()
-                    .text_size(px(TEXT_XS))
-                    .text_color(theme.muted_foreground)
-                    .text_ellipsis()
-                    .child(feed::source_priority_label())
+                3 => caption(feed::source_priority_label())
+                    .truncate()
                     .into_any_element(),
                 _ => div()
                     .child(
@@ -201,11 +188,7 @@ impl TableDelegate for MavenInstalledTableDelegate {
             let weak_uninstall = self.panel.clone();
 
             match col_ix {
-                0 => div()
-                    .text_size(px(TEXT_BASE))
-                    .font_medium()
-                    .child(install.display_name())
-                    .into_any_element(),
+                0 => body(install.display_name()).font_medium().into_any_element(),
                 1 => div()
                     .child(if install.managed {
                         StatusBadge::new(install.source_label(), theme.accent)
@@ -213,21 +196,14 @@ impl TableDelegate for MavenInstalledTableDelegate {
                         StatusBadge::new(install.source_label(), theme.muted_foreground)
                     })
                     .into_any_element(),
-                2 => div()
-                    .text_size(px(TEXT_SM))
-                    .text_color(theme.muted_foreground)
-                    .text_ellipsis()
-                    .child(install.maven_home.clone())
+                2 => muted(install.maven_home.clone())
+                    .truncate()
                     .into_any_element(),
                 3 => div()
                     .child(if install.is_default {
                         StatusBadge::new("默认", theme.success).into_any_element()
                     } else {
-                        div()
-                            .text_size(px(TEXT_XS))
-                            .text_color(theme.muted_foreground)
-                            .child("—")
-                            .into_any_element()
+                        caption("—").into_any_element()
                     })
                     .into_any_element(),
                 _ => h_flex()

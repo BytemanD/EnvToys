@@ -63,27 +63,23 @@ impl PipPanel {
                         h_flex()
                             .items_center()
                             .gap_2()
+                            .child(caption("目录").w(px(64.)))
                             .child(
-                                div()
-                                    .w(px(64.))
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("目录"),
-                            )
-                            .child(div().flex_1().text_xs().child(dir_or_placeholder(&dir))),
+                                caption(dir_or_placeholder(&dir))
+                                    .flex_1()
+                                    .color(cx.theme().foreground),
+                            ),
                     );
                     content = content.child(
                         h_flex()
                             .items_center()
                             .gap_2()
+                            .child(caption("大小").w(px(64.)))
                             .child(
-                                div()
-                                    .w(px(64.))
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("大小"),
-                            )
-                            .child(div().flex_1().text_xs().child(dir_or_placeholder(&size))),
+                                caption(dir_or_placeholder(&size))
+                                    .flex_1()
+                                    .color(cx.theme().foreground),
+                            ),
                     );
 
                     if busy && dir.is_empty() && size.is_empty() {
@@ -92,12 +88,7 @@ impl PipPanel {
                                 .items_center()
                                 .gap_2()
                                 .child(Spinner::new().xsmall())
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("正在读取缓存信息…"),
-                                ),
+                                .child(caption("正在读取缓存信息…")),
                         );
                     }
 
@@ -108,7 +99,7 @@ impl PipPanel {
                             StatusTone::Working => cx.theme().accent,
                             StatusTone::Info => cx.theme().muted_foreground,
                         };
-                        content = content.child(div().text_xs().text_color(color).child(text));
+                        content = content.child(caption(text).color(color));
                     }
                     content
                 })
@@ -217,17 +208,11 @@ impl PipPanel {
                                 .items_center()
                                 .gap_2()
                                 .child(Spinner::new().xsmall())
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("正在读取环境信息…"),
-                                ),
+                                .child(caption("正在读取环境信息…")),
                         );
                     }
                     if let Some(err) = error {
-                        content =
-                            content.child(div().text_xs().text_color(cx.theme().danger).child(err));
+                        content = content.child(caption(err).color(cx.theme().danger));
                     }
                     if let Some(info) = info {
                         content = content.child(Self::render_info_fields(&info, &env_name, &uv));
@@ -382,15 +367,10 @@ impl PipPanel {
                 .width(px(560.))
                 .content(move |body, _window, _cx| {
                     body.gap_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(_cx.theme().muted_foreground)
-                                .child(format!(
-                                    "配置文件：{}\n用户级配置，对 uv / uv pip 命令生效",
-                                    path_c.display()
-                                )),
-                        )
+                        .child(caption(format!(
+                            "配置文件：{}\n用户级配置，对 uv / uv pip 命令生效",
+                            path_c.display()
+                        )))
                         .child(config_field("主源（默认索引）".into(), &index_c))
                         .child(mirror_preset_field(&index_c))
                         .child(config_field("附加源（可选）".into(), &extra_c))

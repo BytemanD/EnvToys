@@ -66,19 +66,11 @@ impl PipPanel {
                     );
 
                     if let Some(err) = version_error {
-                        content = content.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().danger)
-                                .child(format!("版本查询不可用：{err}，仍可按包名直接安装")),
-                        );
+                        content = content.child(caption(format!(
+                            "版本查询不可用：{err}，仍可按包名直接安装"
+                        )).color(cx.theme().danger));
                     } else if version_busy {
-                        content = content.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("正在查询版本…"),
-                        );
+                        content = content.child(caption("正在查询版本…"));
                     } else if !versions.is_empty() {
                         let rows: Vec<AnyElement> = versions
                             .iter()
@@ -104,7 +96,7 @@ impl PipPanel {
                                         }
                                         let _ = window;
                                     })
-                                    .child(div().text_xs().child(version))
+                                    .child(caption(version).color(cx.theme().foreground))
                                     .into_any_element()
                             })
                             .collect();

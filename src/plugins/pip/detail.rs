@@ -8,8 +8,9 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Window, div, px};
+use gpui_kit::{AnyElement, Context, Window, px};
 
+use crate::components::typography::caption;
 use crate::plugins::pip::models::PackageDetails;
 use crate::plugins::pip::package_service::PipPackageService;
 
@@ -63,20 +64,13 @@ impl Render for PackageDetailPanel {
                 .gap_2()
                 .items_center()
                 .child(Spinner::new().xsmall())
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("正在读取包详情…"),
-                )
+                .child(caption("正在读取包详情…"))
                 .into_any_element(),
-            DetailState::Failed(err) => div()
+            DetailState::Failed(err) => caption(err.clone())
                 .w_full()
                 .min_w_0()
                 .whitespace_normal()
-                .text_xs()
-                .text_color(cx.theme().danger)
-                .child(err.clone())
+                .color(cx.theme().danger)
                 .into_any_element(),
             DetailState::Ready(details) => self.render_fields(details, cx),
         };
@@ -101,36 +95,26 @@ impl PackageDetailPanel {
         let rows: Vec<AnyElement> = fields
             .iter()
             .filter(|(_, value)| !value.trim().is_empty())
-            .map(|(label, value)| {
-                let label = (*label).to_string();
+            .map(|(name, value)| {
+                let name = (*name).to_string();
                 let value = (*value).to_string();
                 // 标签独占一行，值在下一行占满可用宽度并按边界折行，避免长路径 / 依赖列表横向溢出。
                 v_flex()
                     .gap_1()
+                    .child(caption(name))
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(label),
-                    )
-                    .child(
-                        div()
+                        caption(value)
                             .w_full()
                             .min_w_0()
                             .whitespace_normal()
-                            .text_xs()
-                            .child(value),
+                            .color(cx.theme().foreground),
                     )
                     .into_any_element()
             })
             .collect();
 
         if rows.is_empty() {
-            return div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("未读取到可用的包元数据")
-                .into_any_element();
+            return caption("未读取到可用的包元数据").into_any_element();
         }
 
         v_flex()

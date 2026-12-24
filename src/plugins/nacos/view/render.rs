@@ -34,18 +34,8 @@ impl NacosPanel {
             .child(
                 v_flex()
                     .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(TEXT_LG))
-                            .font_medium()
-                            .child("Nacos"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(TEXT_SM))
-                            .text_color(cx.theme().muted_foreground)
-                            .child("离线 zip 部署 · WinSW 服务管理 · 多版本共存"),
-                    ),
+                    .child(title("Nacos"))
+                    .child(subtitle("离线 zip 部署 · WinSW 服务管理 · 多版本共存")),
             )
             .child(
                 Button::new("refresh-nacos")
@@ -92,16 +82,11 @@ impl NacosPanel {
     }
 
     /// 鉴权配置区块：模块内维护身份 key / value 与令牌密钥，改动即落库。
-    fn render_auth_group(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_auth_group(&self, _cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .flex_shrink_0()
             .gap(px(SPACE_1))
-            .child(
-                div()
-                    .text_size(px(TEXT_XS))
-                    .text_color(cx.theme().muted_foreground)
-                    .child("鉴权配置（写入部署目录 conf/application.properties）"),
-            )
+            .child(caption("鉴权配置（写入部署目录 conf/application.properties）"))
             .child(auth_field("身份 Key", &self.auth_key_input))
             .child(auth_field("身份 Value", &self.auth_value_input))
             .child(auth_field("令牌密钥", &self.auth_secret_input))
@@ -170,19 +155,12 @@ impl NacosPanel {
                                     .rounded_full()
                                     .bg(status_color),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_SM))
-                                    .text_color(status_color)
-                                    .child(self.status.clone()),
-                            ),
+                            .child(muted(self.status.clone()).color(status_color)),
                     )
                     .right(
                         h_flex()
                             .gap(px(SPACE_2))
-                            .text_size(px(TEXT_XS))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(div().child(format!("实例 {}", self.instances.len()))),
+                            .child(caption(format!("实例 {}", self.instances.len()))),
                     ),
             )
             .into_any_element()
@@ -190,16 +168,11 @@ impl NacosPanel {
 }
 
 /// 鉴权输入行：固定宽度标签 + 标准输入框。
-fn auth_field(label: &str, state: &Entity<InputState>) -> AnyElement {
+fn auth_field(name: &str, state: &Entity<InputState>) -> AnyElement {
     h_flex()
         .gap(px(SPACE_2))
         .items_center()
-        .child(
-            div()
-                .w(px(110.))
-                .text_size(px(TEXT_SM))
-                .child(label.to_string()),
-        )
+        .child(label(name).w(px(110.)))
         .child(div().flex_1().child(Input::new(state)))
         .into_any_element()
 }

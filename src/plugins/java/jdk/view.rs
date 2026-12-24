@@ -18,7 +18,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Window, div, px};
 
-use crate::components::design::{SPACE_2, SPACE_3, TEXT_SM, TEXT_XS};
+use crate::components::design::{SPACE_2, SPACE_3};
+use crate::components::typography::{caption, muted};
 use crate::components::icons;
 use crate::plugins::java::jdk::feed::{self, MIN_MAJOR};
 use crate::plugins::java::jdk::models::{JdkInstall, JdkRelease, parse_major, size_label};
@@ -365,7 +366,7 @@ impl JdkPanel {
                         .as_ref()
                         .map(|panel| panel.service.install_root().to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    let muted = cx.theme().muted_foreground;
+                    let muted_fg = cx.theme().muted_foreground;
                     let picked_name = picked
                         .as_ref()
                         .and_then(|path| path.file_name())
@@ -382,18 +383,8 @@ impl JdkPanel {
                             .child(
                                 v_flex()
                                     .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .text_size(px(TEXT_XS))
-                                            .text_color(muted)
-                                            .child("安装目录"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(TEXT_XS))
-                                            .text_ellipsis()
-                                            .child(install_root),
-                                    ),
+                                    .child(caption("安装目录").color(muted_fg))
+                                    .child(caption(install_root).truncate()),
                             )
                             .child(
                                 Button::new("jdk-dialog-pick")
@@ -409,20 +400,16 @@ impl JdkPanel {
                                     }),
                             )
                             .child(match picked_name {
-                                Some(name) => div()
+                                Some(name) => muted(name)
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(TEXT_SM))
-                                    .text_ellipsis()
-                                    .child(name)
+                                    .truncate()
                                     .into_any_element(),
-                                None => div()
+                                None => caption("任意厂商 JDK zip（Temurin / Corretto / Oracle）")
+                                    .color(muted_fg)
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(TEXT_XS))
-                                    .text_color(muted)
-                                    .text_ellipsis()
-                                    .child("任意厂商 JDK zip（Temurin / Corretto / Oracle）")
+                                    .truncate()
                                     .into_any_element(),
                             }),
                     );
@@ -431,12 +418,7 @@ impl JdkPanel {
                         content = content.child(Input::new(&panel.sha_input).small());
                     }
                     content = content
-                        .child(
-                            div()
-                                .text_size(px(TEXT_XS))
-                                .text_color(muted)
-                                .child("SHA-256 可选：留空跳过校验，填写则必须是 64 位十六进制。"),
-                        )
+                        .child(caption("SHA-256 可选：留空跳过校验，填写则必须是 64 位十六进制。").color(muted_fg))
                         .child(
                             h_flex()
                                 .justify_end()

@@ -27,6 +27,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, FocusHandle, SharedString, Subscription, Window, div, px};
 
 use crate::components::design::{SharedRowSelection, row_selection};
+use crate::components::typography::{caption, label, muted, subtitle, title};
 use crate::components::icons;
 use crate::plugins::pip::cache_service::UvCacheService;
 use crate::plugins::pip::config_service::{UV_MIRRORS, UvConfigService, UvIndexConfig};

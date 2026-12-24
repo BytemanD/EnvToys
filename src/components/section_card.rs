@@ -5,12 +5,13 @@
 
 use gpui_kit::{
     AnyElement, App, ElementId, IntoElement, ParentElement, RenderOnce, Styled, StyleRefinement,
-    Window, div, px,
+    Window, px,
 };
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 
-use crate::components::design::{self, RADIUS_LG, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BASE};
+use crate::components::design::{self, RADIUS_LG, SPACE_1, SPACE_2, SPACE_3, SPACE_4};
+use crate::components::typography::{TextRole, Typography};
 
 /// 一张分区卡片。
 ///
@@ -88,13 +89,7 @@ impl RenderOnce for SectionCard {
                             .items_center()
                             .gap(px(SPACE_2))
                             .when_some(self.title, |this, title| {
-                                this.child(
-                                    div()
-                                        .text_size(px(TEXT_BASE))
-                                        .font_medium()
-                                        .text_color(cx.theme().foreground)
-                                        .child(title),
-                                )
+                                this.child(Typography::role(TextRole::Section).child(title))
                             }),
                     )
                     .child(

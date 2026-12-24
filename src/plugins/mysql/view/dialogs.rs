@@ -29,26 +29,19 @@ impl MysqlPanel {
             dialog
                 .title("确认下载并部署")
                 .width(px(460.))
-                .content(move |body, _window, cx| {
-                    body.gap(px(SPACE_3))
-                        .child(
-                            div()
-                                .text_size(px(TEXT_BASE))
-                                .child(format!("将下载 MySQL {version_content} 并部署为本地服务：")),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(TEXT_SM))
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!(
-                                    "· 文件：{name_content}\n· 端口：{port}（多版本共存须互不相同）\n· 来源：官方 CDN / 国内镜像，失败自动回退\n· 校验：{}",
-                                    if has_checksum {
-                                        "SHA-256 校验（可用）"
-                                    } else {
-                                        "无 SHA-256 清单，仅校验归档体积与包内容"
-                                    }
-                                )),
-                        )
+                .content(move |content, _window, cx| {
+                    content.gap(px(SPACE_3))
+                        .child(body(format!(
+                            "将下载 MySQL {version_content} 并部署为本地服务："
+                        )))
+                        .child(muted(format!(
+                            "· 文件：{name_content}\n· 端口：{port}（多版本共存须互不相同）\n· 来源：官方 CDN / 国内镜像，失败自动回退\n· 校验：{}",
+                            if has_checksum {
+                                "SHA-256 校验（可用）"
+                            } else {
+                                "无 SHA-256 清单，仅校验归档体积与包内容"
+                            }
+                        )))
                         .child(
                             div()
                                 .px(px(SPACE_3))
@@ -57,9 +50,9 @@ impl MysqlPanel {
                                 .bg(cx.theme().warning.opacity(0.10))
                                 .border_1()
                                 .border_color(cx.theme().warning.opacity(0.25))
-                                .text_size(px(TEXT_SM))
-                                .text_color(cx.theme().warning)
-                                .child("部署会初始化 data 目录（root 初始空密码）并注册 WinSW 服务。"),
+                                .child(muted(
+                                    "部署会初始化 data 目录（root 初始空密码）并注册 WinSW 服务。",
+                                ).color(cx.theme().warning)),
                         )
                 })
                 .footer(
@@ -113,8 +106,8 @@ impl MysqlPanel {
             dialog
                 .title("确认删除实例")
                 .width(px(460.))
-                .content(move |body, _window, cx| {
-                    body.gap(px(SPACE_3))
+                .content(move |content, _window, cx| {
+                    content.gap(px(SPACE_3))
                         .child(
                             div()
                                 .px(px(SPACE_3))
@@ -123,18 +116,11 @@ impl MysqlPanel {
                                 .bg(cx.theme().danger.opacity(0.10))
                                 .border_1()
                                 .border_color(cx.theme().danger.opacity(0.25))
-                                .text_size(px(TEXT_SM))
-                                .text_color(cx.theme().danger)
-                                .child(format!(
+                                .child(muted(format!(
                                     "将卸载服务 {service_id_content} 并删除本地部署目录（含 data 数据），此操作不可恢复。"
-                                )),
+                                )).color(cx.theme().danger)),
                         )
-                        .child(
-                            div()
-                                .text_size(px(TEXT_SM))
-                                .text_color(cx.theme().muted_foreground)
-                                .child(install_dir_content.clone()),
-                        )
+                        .child(muted(install_dir_content.clone()))
                 })
                 .footer(
                     DialogFooter::new()

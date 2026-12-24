@@ -17,6 +17,8 @@ use gpui_kit::{
     relative,
 };
 
+use crate::components::typography::{body, caption, muted};
+
 // ---- 间距（4px 基准） ----
 pub const SPACE_1: f32 = 4.;
 pub const SPACE_2: f32 = 8.;
@@ -115,13 +117,7 @@ impl RenderOnce for StatusBadge {
             .when(!self.spinner, |this| {
                 this.child(div().w(px(6.)).h(px(6.)).rounded_full().bg(self.color))
             })
-            .child(
-                div()
-                    .text_size(px(TEXT_XS))
-                    .font_medium()
-                    .text_color(self.color)
-                    .child(self.label),
-            )
+            .child(caption(self.label).font_medium().color(self.color))
     }
 }
 
@@ -179,21 +175,8 @@ impl RenderOnce for EmptyState {
             .when_some(self.icon, |this, icon| {
                 this.child(div().text_color(cx.theme().muted_foreground).child(icon))
             })
-            .child(
-                div()
-                    .text_size(px(TEXT_BASE))
-                    .font_medium()
-                    .text_color(cx.theme().foreground)
-                    .child(self.title),
-            )
-            .when_some(self.description, |this, desc| {
-                this.child(
-                    div()
-                        .text_size(px(TEXT_SM))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(desc),
-                )
-            })
+            .child(body(self.title).font_medium())
+            .when_some(self.description, |this, desc| this.child(muted(desc)))
             .when_some(self.action, |this, action| this.child(action))
     }
 }

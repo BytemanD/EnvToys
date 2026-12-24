@@ -14,9 +14,9 @@ use gpui_kit::{App, Context, Entity, SharedString, WeakEntity, Window, div, px};
 use gpui_kit::prelude::*;
 
 use crate::components::design::{
-    RADIUS_LG, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, StatusBadge, TEXT_BASE, TEXT_SM,
-    TEXT_XS, card_border, card_shadow,
+    RADIUS_LG, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, StatusBadge, card_border, card_shadow,
 };
+use crate::components::typography::{body, caption, muted};
 use crate::{
     app::preferences::{PreferencesPanel, ServiceField, service_path_row},
     components::icons,
@@ -127,7 +127,7 @@ impl Render for SettingsPanel {
                     wb.read_with(cx, |wb, _| wb.can_move_module(&id, 1))
                 });
 
-                SettingItem::render(move |_opts, _window, cx| {
+                SettingItem::render(move |_opts, _window, _cx| {
                     let w_visible = w_visible.clone();
                     let w_pinned = w_pinned.clone();
                     let w_up = w_up.clone();
@@ -145,18 +145,8 @@ impl Render for SettingsPanel {
                             v_flex()
                                 .flex_1()
                                 .gap(px(2.))
-                                .child(
-                                    div()
-                                        .text_size(px(TEXT_BASE))
-                                        .font_medium()
-                                        .child(meta_name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(TEXT_XS))
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(meta_desc.clone()),
-                                ),
+                                .child(body(meta_name.clone()).font_medium())
+                                .child(caption(meta_desc.clone())),
                         )
                         .child(
                             Button::new(("module-visible", idx))
@@ -275,7 +265,6 @@ impl Render for SettingsPanel {
                                             ServiceField::StorageDir,
                                             "svc-pick-root",
                                             w,
-                                            cx,
                                         )
                                     }),
                                 )
@@ -339,43 +328,23 @@ impl Render for SettingsPanel {
                                                 .into_any_element(),
                                             ),
                                     )
-                                    .child(
-                                        div()
-                                            .text_size(px(TEXT_SM))
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child("桌面开发者基础设施管理器，基于 Rust 和 GPUI Kit 构建"),
-                                    )
+                                    .child(muted("桌面开发者基础设施管理器，基于 Rust 和 GPUI Kit 构建"))
                                     .child(div().h(px(1.)).bg(cx.theme().border))
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
                                             .gap(px(SPACE_2))
-                                            .text_size(px(TEXT_SM))
                                             .child(icons::icon_github().large())
-                                            .child(
-                                                div()
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child("github.com/byteman/EnvToys"),
-                                            ),
+                                            .child(muted("github.com/byteman/EnvToys")),
                                     )
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
                                             .gap(px(SPACE_2))
-                                            .child(
-                                                div()
-                                                    .text_size(px(TEXT_XS))
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child("© 2026"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(TEXT_XS))
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child("EnvToys. All rights reserved."),
-                                            ),
+                                            .child(caption("© 2026"))
+                                            .child(caption("EnvToys. All rights reserved.")),
                                     )
                                     .into_any_element()
                             })]),

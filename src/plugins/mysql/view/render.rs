@@ -35,18 +35,8 @@ impl MysqlPanel {
             .child(
                 v_flex()
                     .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(TEXT_LG))
-                            .font_medium()
-                            .child("MySQL 服务"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(TEXT_SM))
-                            .text_color(cx.theme().muted_foreground)
-                            .child("离线 / 在线部署 · WinSW 服务管理 · 多版本共存"),
-                    ),
+                    .child(title("MySQL 服务"))
+                    .child(subtitle("离线 / 在线部署 · WinSW 服务管理 · 多版本共存")),
             )
             .child(
                 Button::new("refresh-mysql")
@@ -93,7 +83,7 @@ impl MysqlPanel {
     }
 
     /// 部署配置区块：端口（多版本共存须互不相同）与初始化说明。
-    fn render_config_group(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_config_group(&self, _cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .flex_shrink_0()
             .gap(px(SPACE_1))
@@ -101,26 +91,13 @@ impl MysqlPanel {
                 h_flex()
                     .gap(px(SPACE_2))
                     .items_center()
-                    .child(
-                        div()
-                            .w(px(110.))
-                            .text_size(px(TEXT_SM))
-                            .child("部署端口"),
-                    )
+                    .child(label("部署端口").w(px(110.)))
                     .child(div().w(px(120.)).child(Input::new(&self.port_input)))
-                    .child(
-                        div()
-                            .text_size(px(TEXT_XS))
-                            .text_color(cx.theme().muted_foreground)
-                            .child("多版本共存须分配不同端口"),
-                    ),
+                    .child(caption("多版本共存须分配不同端口")),
             )
-            .child(
-                div()
-                    .text_size(px(TEXT_XS))
-                    .text_color(cx.theme().muted_foreground)
-                    .child("首次部署自动初始化 data 目录（root 初始空密码），并写入 WinSW 服务"),
-            )
+            .child(caption(
+                "首次部署自动初始化 data 目录（root 初始空密码），并写入 WinSW 服务",
+            ))
             .into_any_element()
     }
 
@@ -157,7 +134,7 @@ impl MysqlPanel {
                 h_flex()
                     .items_center()
                     .gap(px(SPACE_2))
-                    .child(div().child("在线版本"))
+                    .child(section_title("在线版本"))
                     .child(h_flex().gap(px(SPACE_1)).children(chips)),
             )
             .trailing(
@@ -174,15 +151,10 @@ impl MysqlPanel {
                     .gap(px(SPACE_2))
                     .items_center()
                     .child(div().w(px(220.)).child(Input::new(&self.version_query)))
-                    .child(
-                        div()
-                            .text_size(px(TEXT_XS))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "匹配 {} 个版本 · Windows x64 zip · 在线下载带 SHA-256 校验（可用时）",
-                                visible.len()
-                            )),
-                    ),
+                    .child(caption(format!(
+                        "匹配 {} 个版本 · Windows x64 zip · 在线下载带 SHA-256 校验（可用时）",
+                        visible.len()
+                    ))),
             )
             .child(
                 div()
@@ -217,9 +189,7 @@ impl MysqlPanel {
                 .bg(cx.theme().warning.opacity(0.10))
                 .border_1()
                 .border_color(cx.theme().warning.opacity(0.25))
-                .text_size(px(TEXT_SM))
-                .text_color(cx.theme().warning)
-                .child(format!("{err}（仍可选择本地 zip 部署）"))
+                .child(muted(format!("{err}（仍可选择本地 zip 部署）")).color(cx.theme().warning))
                 .into_any_element()];
         }
         if visible.is_empty() {
@@ -246,20 +216,8 @@ impl MysqlPanel {
                     .border_b_1()
                     .border_color(cx.theme().border.opacity(0.6))
                     .hover(|style| style.bg(cx.theme().list_hover))
-                    .child(
-                        div()
-                            .w(px(140.))
-                            .text_size(px(TEXT_SM))
-                            .font_medium()
-                            .child(version.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(TEXT_XS))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(feed::archive_name(version)),
-                    )
+                    .child(label(version.clone()).w(px(140.)))
+                    .child(caption(feed::archive_name(version)).flex_1().truncate())
                     .when(checksum, |this| {
                         this.child(
                             Tag::custom(
@@ -350,19 +308,12 @@ impl MysqlPanel {
                                     .rounded_full()
                                     .bg(status_color),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_SM))
-                                    .text_color(status_color)
-                                    .child(self.status.clone()),
-                            ),
+                            .child(muted(self.status.clone()).color(status_color)),
                     )
                     .right(
                         h_flex()
                             .gap(px(SPACE_2))
-                            .text_size(px(TEXT_XS))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(div().child(format!("实例 {}", self.instances.len()))),
+                            .child(caption(format!("实例 {}", self.instances.len()))),
                     ),
             )
             .into_any_element()

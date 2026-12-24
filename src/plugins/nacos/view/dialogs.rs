@@ -36,8 +36,8 @@ impl NacosPanel {
             dialog
                 .title("确认删除实例")
                 .width(px(460.))
-                .content(move |body, _window, cx| {
-                    body.gap(px(SPACE_3))
+                .content(move |content, _window, cx| {
+                    content.gap(px(SPACE_3))
                         .child(
                             div()
                                 .px(px(SPACE_3))
@@ -46,18 +46,11 @@ impl NacosPanel {
                                 .bg(cx.theme().danger.opacity(0.10))
                                 .border_1()
                                 .border_color(cx.theme().danger.opacity(0.25))
-                                .text_size(px(TEXT_SM))
-                                .text_color(cx.theme().danger)
-                                .child(format!(
+                                .child(muted(format!(
                                     "将卸载服务 {service_id_content} 并删除本地部署目录，此操作不可恢复。"
-                                )),
+                                )).color(cx.theme().danger)),
                         )
-                        .child(
-                            div()
-                                .text_size(px(TEXT_SM))
-                                .text_color(cx.theme().muted_foreground)
-                                .child(install_dir_content.clone()),
-                        )
+                        .child(muted(install_dir_content.clone()))
                 })
                 .footer(
                     DialogFooter::new()

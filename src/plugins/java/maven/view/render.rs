@@ -1,11 +1,11 @@
 //! Maven 视图渲染：页头、在线归档目录、已安装列表（DataTable）与状态栏。
 
-use gpui_kit::component::{Sizable, StyledExt as _, table::DataTable};
+use gpui_kit::component::{Sizable, table::DataTable};
 
 use crate::components::design::{
-    EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_LG, TEXT_SM,
-    TEXT_XS, TopProgress,
+    EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TopProgress,
 };
+use crate::components::typography::{caption, muted, section_title, subtitle, title};
 use crate::components::{SectionCard, icons};
 
 use super::*;
@@ -45,16 +45,15 @@ impl MavenPanel {
                 v_flex()
                     .gap(px(2.))
                     .child(
-                        h_flex().gap(px(SPACE_2))
-                        .text_size(px(TEXT_LG)).font_medium()
-                        .child(icons::img_maven().size(px(28.)))
-                        .child("Maven 管理"))
-                    .child(
-                        div()
-                            .text_size(px(TEXT_SM))
-                            .text_color(cx.theme().muted_foreground)
-                            .child("国内镜像优先 · Apache 官方 .sha512 校验 · 默认 MAVEN_HOME 与 settings.xml 管理"),
-                    ),
+                        h_flex()
+                            .items_center()
+                            .gap(px(SPACE_2))
+                            .child(icons::img_maven().size(px(28.)))
+                            .child(title("Maven 管理")),
+                    )
+                    .child(subtitle(
+                        "国内镜像优先 · Apache 官方 .sha512 校验 · 默认 MAVEN_HOME 与 settings.xml 管理",
+                    )),
             )
             .child(
                 h_flex()
@@ -135,9 +134,7 @@ impl MavenPanel {
                 .bg(cx.theme().warning.opacity(0.10))
                 .border_1()
                 .border_color(cx.theme().warning.opacity(0.25))
-                .text_size(px(TEXT_SM))
-                .text_color(cx.theme().warning)
-                .child(format!("{err}（仍可从本地 zip 安装）"))
+                .child(muted(format!("{err}（仍可从本地 zip 安装）")).color(cx.theme().warning))
                 .into_any_element()
         } else if visible_count == 0 {
             EmptyState::new("暂无可安装版本")
@@ -157,14 +154,11 @@ impl MavenPanel {
                 h_flex()
                     .items_center()
                     .gap(px(SPACE_2))
-                    .child(div().child("在线版本（Apache 归档）"))
+                    .child(section_title("在线版本（Apache 归档）"))
                     .child(h_flex().gap(px(SPACE_1)).children(chips))
-                    .child(
-                        div()
-                            .text_size(px(TEXT_XS))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{visible_count} 个版本 · 部署时读取官方 .sha512")),
-                    ),
+                    .child(caption(format!(
+                        "{visible_count} 个版本 · 部署时读取官方 .sha512"
+                    ))),
             )
             .child(
                 div()
@@ -240,19 +234,12 @@ impl MavenPanel {
                                 this.child(Spinner::new().xsmall())
                             })
                             .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(status_color))
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_SM))
-                                    .text_color(status_color)
-                                    .child(self.status.clone()),
-                            ),
+                            .child(muted(self.status.clone()).color(status_color)),
                     )
                     .right(
                         h_flex()
                             .gap(px(SPACE_2))
-                            .text_size(px(TEXT_XS))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(div().child(format!("已安装 {}", self.installs.len()))),
+                            .child(caption(format!("已安装 {}", self.installs.len()))),
                     ),
             )
             .into_any_element()

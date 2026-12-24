@@ -36,7 +36,6 @@ simpleicons-rs = "16.41.0"
 # 用户级环境变量直写注册表（不用 setx，避免 PATH 被写成 REG_SZ / 1024 字符截断）
 winreg = "0.56"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
-gpui-component = "1.1.0"
 
 [profile.dev]
 opt-level = 1

@@ -7,8 +7,9 @@ use gpui_kit::component::{
 
 use crate::components::design::{
     EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, StatusBadge,
-    TEXT_BASE, TEXT_LG, TEXT_SM, TEXT_XS, TopProgress, tabular_nums,
+    TopProgress,
 };
+use crate::components::typography::{body, caption, label, muted, section_title, subtitle, title};
 use crate::components::{SectionCard, icons};
 
 use super::*;
@@ -49,18 +50,16 @@ impl JdkPanel {
                     .gap(px(2.))
                     .child(
                         h_flex()
+                            .items_center()
                             .gap(px(SPACE_2))
-                            .text_size(px(TEXT_LG))
-                            .font_medium()
-                            .child(icons::img_openjdk().size(px(28.)))
-                            .child("JDK 管理"),
+                            .child(icons::icon_openjdk().size(px(28.)).text_color(
+                                cx.theme().foreground
+                            ))
+                            .child(title("JDK 管理")),
                     )
-                    .child(
-                        div()
-                            .text_size(px(TEXT_SM))
-                            .text_color(cx.theme().muted_foreground)
-                            .child("多版本归档安装 · 默认 JDK 写入用户环境变量 · 不写系统级注册表"),
-                    ),
+                    .child(subtitle(
+                        "多版本归档安装 · 默认 JDK 写入用户环境变量 · 不写系统级注册表",
+                    )),
             )
             .child(
                 h_flex()
@@ -152,7 +151,7 @@ impl JdkPanel {
                 h_flex()
                     .items_center()
                     .gap(px(SPACE_2))
-                    .child(div().child("在线版本（Temurin）"))
+                    .child(section_title("在线版本（Temurin）"))
                     .child(h_flex().gap(px(SPACE_1)).children(chips)),
             )
             .trailing(
@@ -165,12 +164,10 @@ impl JdkPanel {
             .child(
                 h_flex()
                     .gap(px(SPACE_2))
-                    .text_size(px(TEXT_XS))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(div().w(px(210.)).child("版本"))
-                    .child(div().w(px(80.)).child("大小"))
-                    .child(div().flex_1().child("SHA-256"))
-                    .child(div().w(px(80.)).child("操作")),
+                    .child(caption("版本").w(px(210.)))
+                    .child(caption("大小").w(px(80.)))
+                    .child(caption("SHA-256").flex_1())
+                    .child(caption("操作").w(px(80.))),
             )
             .child(
                 div()
@@ -211,9 +208,7 @@ impl JdkPanel {
                     .bg(cx.theme().warning.opacity(0.10))
                     .border_1()
                     .border_color(cx.theme().warning.opacity(0.25))
-                    .text_size(px(TEXT_SM))
-                    .text_color(cx.theme().warning)
-                    .child(format!("{err}（仍可从本地 zip 安装）"))
+                    .child(muted(format!("{err}（仍可从本地 zip 安装）")).color(cx.theme().warning))
                     .into_any_element(),
             ];
         }
@@ -231,7 +226,7 @@ impl JdkPanel {
             .map(|(idx, release)| {
                 let installing = self.pending.as_deref() == Some(release.id.as_str());
                 let busy = self.pending.is_some();
-                let label = release.display_name();
+                let display_name = release.display_name();
                 let size = size_label(release.size);
                 let sha = if release.sha256.len() >= 12 {
                     format!("{}…", &release.sha256[..12])
@@ -248,28 +243,9 @@ impl JdkPanel {
                     .border_b_1()
                     .border_color(cx.theme().border.opacity(0.6))
                     .hover(|style| style.bg(cx.theme().list_hover))
-                    .child(
-                        div()
-                            .w(px(210.))
-                            .text_size(px(TEXT_SM))
-                            .font_medium()
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .w(px(80.))
-                            .text_size(px(TEXT_SM))
-                            .font_features(tabular_nums())
-                            .child(size),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(TEXT_XS))
-                            .text_color(cx.theme().muted_foreground)
-                            .font_features(tabular_nums())
-                            .child(sha),
-                    )
+                    .child(label(display_name).w(px(210.)))
+                    .child(muted(size).w(px(80.)).tabular())
+                    .child(caption(sha).flex_1().tabular())
                     .child(
                         div().w(px(80.)).child(
                             Button::new(("jdk-install", idx))
@@ -316,12 +292,10 @@ impl JdkPanel {
             .child(
                 h_flex()
                     .gap(px(SPACE_2))
-                    .text_size(px(TEXT_XS))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(div().w(px(210.)).child("版本"))
-                    .child(div().w(px(90.)).child("来源"))
-                    .child(div().flex_1().child("JAVA_HOME"))
-                    .child(div().w(px(140.)).child("操作")),
+                    .child(caption("版本").w(px(210.)))
+                    .child(caption("来源").w(px(90.)))
+                    .child(caption("JAVA_HOME").flex_1())
+                    .child(caption("操作").w(px(140.))),
             )
             .child(
                 div()
@@ -367,25 +341,13 @@ impl JdkPanel {
                         this.selected = Some(idx);
                         cx.notify();
                     }))
-                    .child(
-                        div()
-                            .w(px(210.))
-                            .text_size(px(TEXT_BASE))
-                            .font_medium()
-                            .child(install.display_name()),
-                    )
+                    .child(body(install.display_name()).w(px(210.)).font_medium())
                     .child(div().w(px(90.)).child(if install.managed {
                         StatusBadge::new(install.vendor.clone(), cx.theme().accent)
                     } else {
                         StatusBadge::new(install.vendor.clone(), cx.theme().muted_foreground)
                     }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(TEXT_SM))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(install.java_home.clone()),
-                    )
+                    .child(muted(install.java_home.clone()).flex_1().truncate())
                     .child({
                         let weak_uninstall = cx.weak_entity();
                         h_flex()
@@ -457,19 +419,12 @@ impl JdkPanel {
                                 this.child(Spinner::new().xsmall())
                             })
                             .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(status_color))
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_SM))
-                                    .text_color(status_color)
-                                    .child(self.status.clone()),
-                            ),
+                            .child(muted(self.status.clone()).color(status_color)),
                     )
                     .right(
                         h_flex()
                             .gap(px(SPACE_2))
-                            .text_size(px(TEXT_XS))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(div().child(format!("已安装 {}", self.installs.len()))),
+                            .child(caption(format!("已安装 {}", self.installs.len()))),
                     ),
             )
             .into_any_element()

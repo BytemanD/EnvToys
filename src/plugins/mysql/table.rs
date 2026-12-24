@@ -13,9 +13,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Div, Stateful, WeakEntity, Window, div, px};
 
-use crate::components::design::{
-    SharedRowSelection, StatusBadge, TEXT_BASE, TEXT_SM, table_row, tabular_nums,
-};
+use crate::components::design::{SharedRowSelection, StatusBadge, table_row};
+use crate::components::typography::{body, muted};
 use crate::plugins::mysql::models::{InstanceAction, ServiceStatus};
 use crate::plugins::mysql::view::MysqlPanel;
 
@@ -97,21 +96,15 @@ impl TableDelegate for MysqlTableDelegate {
             let weak = self.panel.clone();
 
             match col_ix {
-                0 => div()
-                    .text_size(px(TEXT_BASE))
+                0 => body(instance.version.clone())
                     .font_medium()
-                    .font_features(tabular_nums())
-                    .child(instance.version.clone())
+                    .tabular()
                     .into_any_element(),
-                1 => div()
-                    .text_size(px(TEXT_SM))
-                    .text_color(theme.muted_foreground)
-                    .child(instance.service_id.clone())
+                1 => muted(instance.service_id.clone())
+                    .truncate()
                     .into_any_element(),
-                2 => div()
-                    .text_size(px(TEXT_BASE))
-                    .font_features(tabular_nums())
-                    .child(instance.port.to_string())
+                2 => body(instance.port.to_string())
+                    .tabular()
                     .into_any_element(),
                 3 => {
                     let badge = match instance.status {
@@ -133,10 +126,8 @@ impl TableDelegate for MysqlTableDelegate {
                     };
                     div().child(badge).into_any_element()
                 }
-                4 => div()
-                    .text_size(px(TEXT_SM))
-                    .text_color(theme.muted_foreground)
-                    .child(instance.install_dir.clone())
+                4 => muted(instance.install_dir.clone())
+                    .truncate()
                     .into_any_element(),
                 _ => {
                     let weak_main = weak.clone();

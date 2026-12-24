@@ -1,10 +1,9 @@
 //! Pip 视图渲染：页头、环境选择、包表格与状态栏。
 
-use gpui_kit::component::{Sizable, StyledExt as _};
+use gpui_kit::component::Sizable;
 
 use crate::components::design::{
-    EmptyState, ListSkeleton, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_LG, TEXT_SM, TEXT_XS,
-    TopProgress,
+    EmptyState, ListSkeleton, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TopProgress,
 };
 
 use super::*;
@@ -40,18 +39,8 @@ impl PipPanel {
             .child(
                 v_flex()
                     .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(TEXT_LG))
-                            .font_medium()
-                            .child("Python 环境"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(TEXT_SM))
-                            .text_color(cx.theme().muted_foreground)
-                            .child("uv 优先 · 环境与已安装包管理"),
-                    ),
+                    .child(title("Python 环境"))
+                    .child(subtitle("uv 优先 · 环境与已安装包管理")),
             )
             .child(
                 h_flex()
@@ -108,12 +97,7 @@ impl PipPanel {
         h_flex()
             .items_center()
             .gap(px(SPACE_2))
-            .child(
-                div()
-                    .text_size(px(TEXT_SM))
-                    .text_color(cx.theme().muted_foreground)
-                    .child("当前环境"),
-            )
+            .child(label("当前环境"))
             .child(self.render_env_selector(cx))
             .child(div().flex_1())
             .child(
@@ -291,20 +275,13 @@ impl PipPanel {
                                 .rounded_full()
                                 .bg(status_color),
                         )
-                        .child(
-                            div()
-                                .text_size(px(TEXT_SM))
-                                .text_color(status_color)
-                                .child(self.status.clone()),
-                        ),
+                        .child(muted(self.status.clone()).color(status_color)),
                 )
                 .right(
                     h_flex()
                         .gap(px(SPACE_2))
-                        .text_size(px(TEXT_XS))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(div().child(format!("环境 {}", self.envs.len())))
-                        .child(div().child(format!("包 {}", self.packages.len()))),
+                        .child(caption(format!("环境 {}", self.envs.len())))
+                        .child(caption(format!("包 {}", self.packages.len()))),
                 ),
         )
     }

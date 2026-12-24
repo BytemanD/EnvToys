@@ -4,7 +4,7 @@
 //! 按钮点击时再 `update` 回调到 `PipPanel` 的方法。
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable, Sizable, StyledExt as _,
+    ActiveTheme as _, Disableable, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
     menu::{DropdownMenu, PopupMenuItem},
@@ -14,9 +14,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Div, Stateful, WeakEntity, Window, div, px};
 
-use crate::components::design::{
-    SPACE_1, SharedRowSelection, StatusBadge, TEXT_SM, TEXT_XS, table_row, tabular_nums,
-};
+use crate::components::design::{SPACE_1, SharedRowSelection, StatusBadge, table_row};
+use crate::components::typography::{caption, label, muted};
 use crate::plugins::pip::models::PackageRow;
 use crate::plugins::pip::view::PipPanel;
 
@@ -114,28 +113,10 @@ impl TableDelegate for PackageTableDelegate {
             let weak = self.panel.clone();
 
             match col_ix {
-                0 => div()
-                    .text_size(px(TEXT_SM))
-                    .font_medium()
-                    .child(pkg.name.clone())
-                    .into_any_element(),
-                1 => div()
-                    .text_size(px(TEXT_SM))
-                    .text_color(theme.muted_foreground)
-                    .font_features(tabular_nums())
-                    .child(pkg.version.clone())
-                    .into_any_element(),
-                2 => div()
-                    .text_size(px(TEXT_SM))
-                    .font_features(tabular_nums())
-                    .child(latest)
-                    .into_any_element(),
-                3 => div()
-                    .flex_1()
-                    .text_size(px(TEXT_XS))
-                    .text_color(theme.muted_foreground)
-                    .child(location)
-                    .into_any_element(),
+                0 => label(pkg.name.clone()).into_any_element(),
+                1 => muted(pkg.version.clone()).tabular().into_any_element(),
+                2 => label(latest).tabular().into_any_element(),
+                3 => caption(location).flex_1().truncate().into_any_element(),
                 4 => {
                     let cell = match row_status {
                         Some(text) => {
