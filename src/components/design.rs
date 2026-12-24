@@ -2,6 +2,9 @@
 //!
 //! 各模块视图从这里取 token 与基础组件，避免散落的魔法数值导致节奏不一致。
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::{
@@ -9,8 +12,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, BoxShadow, Hsla, IntoElement, ParentElement, RenderOnce, SharedString,
-    Styled, Window, div, hsla, px,
+    Animation, AnimationExt as _, AnyElement, App, BoxShadow, Div, ElementId, FontFeatures, Hsla,
+    IntoElement, ParentElement, RenderOnce, SharedString, Stateful, Styled, Window, div, hsla, px,
+    relative,
 };
 
 // ---- 间距（4px 基准） ----
@@ -220,5 +224,66 @@ impl RenderOnce for ListSkeleton {
                     .child(Skeleton::new().w(px(56.)).h(px(10.)))
             }),
         )
+    }
+}
+
+/// 选中行索引的共享单元：面板在 `TableEvent` 回调里写入，表格委托渲染行时读取。
+///
+/// 委托渲染行时只拿到 `Context<TableState<_>>`，无法回读表格自身的 `selected_row()`，
+/// 因此用一块共享单元把选中行号透传给行渲染。
+pub type SharedRowSelection = Rc<Cell<Option<usize>>>;
+
+/// 新建共享选中单元，初始无选中行。
+pub fn row_selection() -> SharedRowSelection {
+    Rc::new(Cell::new(None))
+}
+
+/// 表格行外壳：选中时在行首画 2px 强调条，绝对定位不参与布局，避免选中瞬间内容位移。
+pub fn table_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
+    div().id(id).relative().when(selected, |this| {
+        this.child(
+            div()
+                .absolute()
+                .left(px(0.))
+                .top(px(0.))
+                .bottom(px(0.))
+                .w(px(2.))
+                .bg(cx.theme().accent),
+        )
+    })
+}
+
+/// 数字等宽：给端口、版本、大小等数字列启用 `tnum`，刷新时数字不左右跳动。
+pub fn tabular_nums() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".to_string(), 1)]))
+}
+
+/// 顶部细进度条（不确定态）：刷新时保留旧数据，用顶部 2px 扫光表示仍在加载。
+#[derive(IntoElement)]
+pub struct TopProgress;
+
+impl RenderOnce for TopProgress {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let accent = cx.theme().accent;
+        div()
+            .absolute()
+            .top(px(0.))
+            .left(px(0.))
+            .right(px(0.))
+            .h(px(2.))
+            .overflow_hidden()
+            .child(
+                div()
+                    .absolute()
+                    .top(px(0.))
+                    .h(px(2.))
+                    .w(relative(0.3))
+                    .bg(accent)
+                    .with_animation(
+                        "top-progress",
+                        Animation::new(Duration::from_millis(1100)).repeat(),
+                        |bar, t| bar.left(relative(-0.3 + t * 1.3)),
+                    ),
+            )
     }
 }

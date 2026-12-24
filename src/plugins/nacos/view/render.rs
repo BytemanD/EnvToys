@@ -110,10 +110,20 @@ impl NacosPanel {
 
     /// 实例列表：版本、服务 id、状态、目录与生命周期操作（DataTable）。
     fn render_instance_pane(&self, _cx: &mut Context<Self>) -> AnyElement {
+        // 首次加载尚无数据时用骨架屏；已有数据时保留旧行，只在顶部扫一条细进度条。
+        if self.busy && self.instances.is_empty() {
+            return v_flex()
+                .flex_1()
+                .min_h_0()
+                .p(px(SPACE_3))
+                .child(ListSkeleton::new(5))
+                .into_any_element();
+        }
         v_flex()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
+            .relative()
             .gap_0()
             .child(
                 DataTable::new(&self.table_state)
@@ -127,6 +137,7 @@ impl NacosPanel {
                         .compact(),
                 )
             })
+            .when(self.busy, |this| this.child(TopProgress))
             .into_any_element()
     }
 

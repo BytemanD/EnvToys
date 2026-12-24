@@ -11,9 +11,11 @@ use gpui_kit::component::{
     table::{Column, TableDelegate, TableState},
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, WeakEntity, Window, div, px};
+use gpui_kit::{App, Context, Div, Stateful, WeakEntity, Window, div, px};
 
-use crate::components::design::{StatusBadge, TEXT_BASE, TEXT_SM};
+use crate::components::design::{
+    SharedRowSelection, StatusBadge, TEXT_BASE, TEXT_SM, table_row, tabular_nums,
+};
 use crate::plugins::nacos::models::{InstanceAction, ServiceStatus};
 use crate::plugins::nacos::view::NacosPanel;
 
@@ -21,11 +23,13 @@ use crate::plugins::nacos::view::NacosPanel;
 #[derive(Clone)]
 pub struct NacosTableDelegate {
     panel: WeakEntity<NacosPanel>,
+    /// 选中行号，由面板在 `TableEvent` 回调中写入。
+    selection: SharedRowSelection,
 }
 
 impl NacosTableDelegate {
-    pub fn new(panel: WeakEntity<NacosPanel>) -> Self {
-        Self { panel }
+    pub fn new(panel: WeakEntity<NacosPanel>, selection: SharedRowSelection) -> Self {
+        Self { panel, selection }
     }
 }
 
@@ -53,6 +57,15 @@ impl TableDelegate for NacosTableDelegate {
                 .resizable(false)
                 .movable(false),
         }
+    }
+
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        table_row(("row", row_ix), self.selection.get() == Some(row_ix), cx)
     }
 
     fn render_td(
@@ -86,6 +99,7 @@ impl TableDelegate for NacosTableDelegate {
                 0 => div()
                     .text_size(px(TEXT_BASE))
                     .font_medium()
+                    .font_features(tabular_nums())
                     .child(instance.version.clone())
                     .into_any_element(),
                 1 => div()

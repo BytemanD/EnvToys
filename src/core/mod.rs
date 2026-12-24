@@ -9,4 +9,5 @@ pub mod paths;
 pub mod plugin;
 pub mod preferences;
 pub mod service_config;
+pub mod user_env;
 pub mod winsw;

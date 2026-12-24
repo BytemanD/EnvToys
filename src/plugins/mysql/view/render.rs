@@ -188,15 +188,24 @@ impl MysqlPanel {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .id("mysql-catalog-list")
-                    .overflow_y_scrollbar()
-                    .children(self.render_catalog_rows(cx, &visible)),
+                    .relative()
+                    .child(
+                        div()
+                            .size_full()
+                            .id("mysql-catalog-list")
+                            .overflow_y_scrollbar()
+                            .children(self.render_catalog_rows(cx, &visible)),
+                    )
+                    // 已有旧数据时不清空列表，只在顶部扫一条细进度条。
+                    .when(self.catalog_loading && !self.versions.is_empty(), |this| {
+                        this.child(TopProgress)
+                    }),
             )
             .into_any_element()
     }
 
     fn render_catalog_rows(&self, cx: &mut Context<Self>, visible: &[String]) -> Vec<AnyElement> {
-        if self.catalog_loading {
+        if self.catalog_loading && self.versions.is_empty() {
             return vec![div().py(px(SPACE_2)).child(ListSkeleton::new(4)).into_any_element()];
         }
         if let Some(err) = &self.catalog_error {
@@ -285,10 +294,20 @@ impl MysqlPanel {
 
     /// 实例列表：版本、服务 id、端口、状态、目录与生命周期操作（DataTable）。
     fn render_instance_pane(&self, _cx: &mut Context<Self>) -> AnyElement {
+        // 首次加载尚无数据时用骨架屏；已有数据时保留旧行，只在顶部扫一条细进度条。
+        if self.busy && self.instances.is_empty() {
+            return v_flex()
+                .flex_1()
+                .min_h_0()
+                .p(px(SPACE_3))
+                .child(ListSkeleton::new(5))
+                .into_any_element();
+        }
         v_flex()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
+            .relative()
             .gap_0()
             .child(DataTable::new(&self.table_state).stripe(true).bordered(true))
             .when(self.instances.is_empty(), |this| {
@@ -298,6 +317,7 @@ impl MysqlPanel {
                         .compact(),
                 )
             })
+            .when(self.busy, |this| this.child(TopProgress))
             .into_any_element()
     }
 

@@ -15,7 +15,7 @@ use gpui_kit::component::{
     description_list::{DescriptionItem, DescriptionList},
     dialog::{DialogAction, DialogClose, DialogFooter},
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{AnyInputState, Input, InputEvent, InputState},
     menu::{DropdownMenu, PopupMenuItem},
     scroll::ScrollableElement,
     spinner::Spinner,
@@ -24,8 +24,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, Entity, FocusHandle, SharedString, Subscription, Window, div, px};
 
+use crate::components::design::{SharedRowSelection, row_selection};
 use crate::components::icons;
 use crate::plugins::pip::cache_service::UvCacheService;
 use crate::plugins::pip::config_service::{UV_MIRRORS, UvConfigService, UvIndexConfig};
@@ -99,6 +100,8 @@ pub struct PipPanel {
     info_error: Option<String>,
     /// 包列表表格状态（DataTable 管理行渲染、选中与滚动）。
     table_state: Entity<TableState<PackageTableDelegate>>,
+    /// 行点击的选中行号（可见列表下标），与表格委托共享。
+    table_selection: SharedRowSelection,
     _table_events: Subscription,
 }
 
@@ -126,15 +129,17 @@ impl PipPanel {
             cx.subscribe_in(&query_input, window, |this, _input, event, _window, cx| {
                 if let InputEvent::Change = event {
                     this.selected_package = None;
+                    this.table_selection.set(None);
                     let _ = this.table_state.update(cx, |table, cx| table.refresh(cx));
                     cx.notify();
                 }
             });
 
         let panel_entity = cx.entity();
+        let table_selection: SharedRowSelection = row_selection();
         let table_state = cx.new(|cx| {
             TableState::new(
-                PackageTableDelegate::new(panel_entity.downgrade()),
+                PackageTableDelegate::new(panel_entity.downgrade(), table_selection.clone()),
                 window,
                 cx,
             )
@@ -147,10 +152,14 @@ impl PipPanel {
             |this, _table, event: &TableEvent, _window, cx| {
                 match event {
                     TableEvent::SelectRow(ix) => {
+                        this.table_selection.set(Some(*ix));
                         // 行号来自过滤后的可见列表，需要映射回真实包索引。
                         this.selected_package = this.filtered_package_indices(cx).get(*ix).copied();
                     }
-                    TableEvent::ClearSelection => this.selected_package = None,
+                    TableEvent::ClearSelection => {
+                        this.table_selection.set(None);
+                        this.selected_package = None;
+                    }
                     _ => {}
                 }
                 cx.notify();
@@ -189,10 +198,16 @@ impl PipPanel {
             info_uv: String::new(),
             info_error: None,
             table_state,
+            table_selection,
             _table_events: table_events,
         };
         this.refresh_envs(cx);
         this
+    }
+
+    /// 搜索框的焦点句柄：供工作台 `Ctrl+K` 快捷键聚焦。
+    pub(crate) fn search_focus_handle(&self, cx: &App) -> FocusHandle {
+        AnyInputState::Input(self.query_input.clone()).focus_handle(cx)
     }
 
     fn current_env(&self) -> Option<&PythonEnvironment> {

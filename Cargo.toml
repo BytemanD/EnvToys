@@ -33,6 +33,9 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["r
 tracing-appender = "0.2"
 token-privilege = "0.1.2"
 simpleicons-rs = "16.41.0"
+# 用户级环境变量直写注册表（不用 setx，避免 PATH 被写成 REG_SZ / 1024 字符截断）
+winreg = "0.56"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [profile.dev]
 opt-level = 1

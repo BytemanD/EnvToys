@@ -12,9 +12,11 @@ use gpui_kit::component::{
     table::{Column, TableDelegate, TableState},
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, WeakEntity, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, Div, Stateful, WeakEntity, Window, div, px};
 
-use crate::components::design::{SPACE_1, StatusBadge, TEXT_SM, TEXT_XS};
+use crate::components::design::{
+    SPACE_1, SharedRowSelection, StatusBadge, TEXT_SM, TEXT_XS, table_row, tabular_nums,
+};
 use crate::plugins::pip::models::PackageRow;
 use crate::plugins::pip::view::PipPanel;
 
@@ -22,11 +24,13 @@ use crate::plugins::pip::view::PipPanel;
 #[derive(Clone)]
 pub struct PackageTableDelegate {
     panel: WeakEntity<PipPanel>,
+    /// 选中行号（可见列表下标），由面板在 `TableEvent` 回调中写入。
+    selection: SharedRowSelection,
 }
 
 impl PackageTableDelegate {
-    pub fn new(panel: WeakEntity<PipPanel>) -> Self {
-        Self { panel }
+    pub fn new(panel: WeakEntity<PipPanel>, selection: SharedRowSelection) -> Self {
+        Self { panel, selection }
     }
 }
 
@@ -55,6 +59,15 @@ impl TableDelegate for PackageTableDelegate {
                 .resizable(false)
                 .movable(false),
         }
+    }
+
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        table_row(("row", row_ix), self.selection.get() == Some(row_ix), cx)
     }
 
     fn render_td(
@@ -109,10 +122,12 @@ impl TableDelegate for PackageTableDelegate {
                 1 => div()
                     .text_size(px(TEXT_SM))
                     .text_color(theme.muted_foreground)
+                    .font_features(tabular_nums())
                     .child(pkg.version.clone())
                     .into_any_element(),
                 2 => div()
                     .text_size(px(TEXT_SM))
+                    .font_features(tabular_nums())
                     .child(latest)
                     .into_any_element(),
                 3 => div()

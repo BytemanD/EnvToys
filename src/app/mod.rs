@@ -10,7 +10,7 @@ pub mod workbench;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::prelude::*;
-use gpui_kit::{Bounds, Hsla, WindowBounds, px, rgb, size};
+use gpui_kit::{App, Bounds, Hsla, WindowBounds, px, rgb, size};
 
 use crate::app::workbench::Workbench;
 use crate::core::log;
@@ -133,6 +133,26 @@ pub(crate) fn apply_neutral_palette(theme: &mut Theme) {
     c.group_box_foreground = foreground;
 }
 
+/// 统一字体栈：优先 Inter / Segoe UI，中文回落到 Microsoft YaHei UI；都缺失时保持系统 UI 字体。
+///
+/// 主题的 `font_family` 由组件库 Root 下发到整棵界面树，改这里即可统一全局排版。
+fn apply_typography(cx: &mut App) {
+    const CANDIDATES: [&str; 4] = [
+        "Inter",
+        "Segoe UI Variable Text",
+        "Segoe UI",
+        "Microsoft YaHei UI",
+    ];
+    let installed = cx.text_system().all_font_names();
+    let Some(family) = CANDIDATES
+        .into_iter()
+        .find(|name| installed.iter().any(|font| font.eq_ignore_ascii_case(name)))
+    else {
+        return;
+    };
+    cx.global_mut::<Theme>().font_family = family.into();
+}
+
 pub fn run() {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
@@ -157,6 +177,8 @@ pub fn run() {
                 apply_neutral_palette(theme);
                 apply_accent(theme, accent);
             });
+            // 排版放在色板之后：字体走主题，避免各视图各写一份字体名。
+            apply_typography(cx);
 
             let bounds = Bounds::centered(None, size(px(1120.), px(700.)), cx);
             let mut options = TitleBar::window_options();

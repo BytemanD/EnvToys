@@ -22,6 +22,8 @@ dependencies = [
  "tracing-subscriber",
  "ureq",
  "uuid",
+ "windows-sys 0.61.2",
+ "winreg",
  "zip",
 ]
 

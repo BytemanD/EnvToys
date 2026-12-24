@@ -11,9 +11,11 @@ use gpui_kit::component::{
     table::{Column, TableDelegate, TableState},
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, WeakEntity, Window, div, px};
+use gpui_kit::{App, Context, Div, Stateful, WeakEntity, Window, div, px};
 
-use crate::components::design::{StatusBadge, TEXT_BASE, TEXT_SM};
+use crate::components::design::{
+    SharedRowSelection, StatusBadge, TEXT_BASE, TEXT_SM, table_row, tabular_nums,
+};
 use crate::plugins::mysql::models::{InstanceAction, ServiceStatus};
 use crate::plugins::mysql::view::MysqlPanel;
 
@@ -21,11 +23,13 @@ use crate::plugins::mysql::view::MysqlPanel;
 #[derive(Clone)]
 pub struct MysqlTableDelegate {
     panel: WeakEntity<MysqlPanel>,
+    /// 选中行号，由面板在 `TableEvent` 回调中写入。
+    selection: SharedRowSelection,
 }
 
 impl MysqlTableDelegate {
-    pub fn new(panel: WeakEntity<MysqlPanel>) -> Self {
-        Self { panel }
+    pub fn new(panel: WeakEntity<MysqlPanel>, selection: SharedRowSelection) -> Self {
+        Self { panel, selection }
     }
 }
 
@@ -54,6 +58,15 @@ impl TableDelegate for MysqlTableDelegate {
                 .resizable(false)
                 .movable(false),
         }
+    }
+
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        table_row(("row", row_ix), self.selection.get() == Some(row_ix), cx)
     }
 
     fn render_td(
@@ -87,6 +100,7 @@ impl TableDelegate for MysqlTableDelegate {
                 0 => div()
                     .text_size(px(TEXT_BASE))
                     .font_medium()
+                    .font_features(tabular_nums())
                     .child(instance.version.clone())
                     .into_any_element(),
                 1 => div()
@@ -96,6 +110,7 @@ impl TableDelegate for MysqlTableDelegate {
                     .into_any_element(),
                 2 => div()
                     .text_size(px(TEXT_BASE))
+                    .font_features(tabular_nums())
                     .child(instance.port.to_string())
                     .into_any_element(),
                 3 => {

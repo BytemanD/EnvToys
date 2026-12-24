@@ -4,6 +4,7 @@ use gpui_kit::component::{Sizable, StyledExt as _};
 
 use crate::components::design::{
     EmptyState, ListSkeleton, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_LG, TEXT_SM, TEXT_XS,
+    TopProgress,
 };
 
 use super::*;
@@ -232,6 +233,7 @@ impl PipPanel {
             .flex_1()
             .min_h_0()
             .overflow_hidden()
+            .relative()
             .gap_0()
             .child(DataTable::new(&self.table_state).stripe(true).bordered(true));
 
@@ -255,6 +257,10 @@ impl PipPanel {
                     .description(format!("未找到包含「{}」的包，调整关键字后重试", query.trim()))
                     .compact(),
             );
+        }
+        // 重新扫描时保留旧列表，只在顶部扫一条细进度条。
+        if self.busy && !self.packages.is_empty() {
+            pane = pane.child(TopProgress);
         }
         pane
     }

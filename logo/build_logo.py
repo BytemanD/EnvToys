@@ -13,7 +13,7 @@ Outputs (next to this script):
   envtoys-horizontal.svg        Symbol + wordmark, Ink on light bg
   envtoys-horizontal-reversed.svg  White symbol + white wordmark for dark bg
   envtoys-stacked.svg           Symbol above wordmark, centered
-  envtoys-app-icon.svg          Dark tile with Iris console mark
+  envtoys-app-icon.svg          Transparent app icon, Iris console mark
 
 Run:  python build_logo.py
 """
@@ -24,7 +24,6 @@ WORD = "EnvToys"
 
 INK = "#1C1B29"
 ACCENT = "#7C6CFF"
-DARK = "#15141F"
 WHITE = "#FFFFFF"
 
 # ---- Symbol geometry (256 master, locked from approved Concept A) ----
@@ -164,14 +163,14 @@ def main():
     body_s += wordmark_group(INK, 0.12, 306, 5.8)
     write_svg("envtoys-stacked.svg", body_s, "0 0 512 384", "EnvToys stacked lockup")
 
-    # 8. App icon — Dark full-bleed tile, Iris console mark, slots reveal Dark
-    app_bg = f'  <rect width="256" height="256" rx="56" fill="{DARK}"/>'
-    app_mark = (
-        f'  <g id="symbol" fill="{ACCENT}" fill-rule="evenodd" transform="translate(25.6 25.6) scale(0.8)">\n'
-        f'    <path d="{symbol_path(SLOTS)}"/>\n'
-        f'  </g>'
+    # 8. App icon — 透明底，Iris 标记铺满画布（不垫深色圆角底，槽位为真实镂空）
+    app_s = round(236 / 184, 6)
+    app_t = round(10 - 36 * app_s, 2)
+    app_mark = symbol_group(
+        ACCENT,
+        transform=f"translate({app_t} {app_t}) scale({app_s})",
     )
-    write_svg("envtoys-app-icon.svg", app_bg + "\n" + app_mark, "0 0 256 256",
+    write_svg("envtoys-app-icon.svg", app_mark, "0 0 256 256",
               "EnvToys app icon")
 
 

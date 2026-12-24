@@ -15,14 +15,15 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     spinner::Spinner,
     status_bar::StatusBar,
-    table::{DataTable, TableState},
+    table::{DataTable, TableEvent, TableState},
     v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Subscription, Window, div, px};
 
 use crate::components::design::{
-    EmptyState, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_LG, TEXT_SM, TEXT_XS,
+    EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SharedRowSelection,
+    TEXT_LG, TEXT_SM, TEXT_XS, TopProgress, row_selection,
 };
 use crate::components::icons;
 use crate::core::elevation::is_elevated;
@@ -64,6 +65,9 @@ pub struct NacosPanel {
     picked_zip: Option<PathBuf>,
     /// 表格状态（DataTable 管理行渲染、选中与滚动）。
     table_state: Entity<TableState<NacosTableDelegate>>,
+    /// 行点击的选中行号，与表格委托共享。
+    table_selection: SharedRowSelection,
+    _table_events: Subscription,
     /// 鉴权三项输入框（模块内配置，落 `app_prefs` 的 `nacos.auth.*` 键）。
     auth_key_input: Entity<InputState>,
     auth_value_input: Entity<InputState>,
@@ -115,14 +119,27 @@ impl NacosPanel {
         ];
 
         let panel_entity = cx.entity();
+        let table_selection: SharedRowSelection = row_selection();
         let table_state = cx.new(|cx| {
             TableState::new(
-                NacosTableDelegate::new(panel_entity.downgrade()),
+                NacosTableDelegate::new(panel_entity.downgrade(), table_selection.clone()),
                 window,
                 cx,
             )
             .row_selectable(true)
         });
+        let table_events = cx.subscribe_in(
+            &table_state,
+            window,
+            |this, _table, event: &TableEvent, _window, cx| {
+                match event {
+                    TableEvent::SelectRow(ix) => this.table_selection.set(Some(*ix)),
+                    TableEvent::ClearSelection => this.table_selection.set(None),
+                    _ => {}
+                }
+                cx.notify();
+            },
+        );
 
         let mut this = Self {
             cfg,
@@ -133,6 +150,8 @@ impl NacosPanel {
             row_action: None,
             picked_zip: None,
             table_state,
+            table_selection,
+            _table_events: table_events,
             auth_key_input,
             auth_value_input,
             auth_secret_input,

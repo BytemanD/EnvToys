@@ -17,7 +17,7 @@ use gpui_kit::component::{
     scroll::ScrollableElement,
     spinner::Spinner,
     status_bar::StatusBar,
-    table::{DataTable, TableState},
+    table::{DataTable, TableEvent, TableState},
     tag::Tag,
     v_flex,
 };
@@ -25,8 +25,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Subscription, Window, div, px};
 
 use crate::components::design::{
-    EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TEXT_BASE, TEXT_LG,
-    TEXT_SM, TEXT_XS,
+    EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SharedRowSelection,
+    TEXT_BASE, TEXT_LG, TEXT_SM, TEXT_XS, TopProgress, row_selection,
 };
 use crate::components::{SectionCard, icons};
 use crate::core::elevation::is_elevated;
@@ -80,6 +80,9 @@ pub struct MysqlPanel {
     catalog_error: Option<String>,
     /// 表格状态（DataTable 管理行渲染、选中与滚动）。
     table_state: Entity<TableState<MysqlTableDelegate>>,
+    /// 行点击的选中行号，与表格委托共享。
+    table_selection: SharedRowSelection,
+    _table_events: Subscription,
     status: String,
     status_tone: StatusTone,
 }
@@ -117,14 +120,27 @@ impl MysqlPanel {
         );
 
         let panel_entity = cx.entity();
+        let table_selection: SharedRowSelection = row_selection();
         let table_state = cx.new(|cx| {
             TableState::new(
-                MysqlTableDelegate::new(panel_entity.downgrade()),
+                MysqlTableDelegate::new(panel_entity.downgrade(), table_selection.clone()),
                 window,
                 cx,
             )
             .row_selectable(true)
         });
+        let table_events = cx.subscribe_in(
+            &table_state,
+            window,
+            |this, _table, event: &TableEvent, _window, cx| {
+                match event {
+                    TableEvent::SelectRow(ix) => this.table_selection.set(Some(*ix)),
+                    TableEvent::ClearSelection => this.table_selection.set(None),
+                    _ => {}
+                }
+                cx.notify();
+            },
+        );
 
         let mut this = Self {
             cfg,
@@ -144,6 +160,8 @@ impl MysqlPanel {
             catalog_loading: false,
             catalog_error: None,
             table_state,
+            table_selection,
+            _table_events: table_events,
             status: "就绪".into(),
             status_tone: StatusTone::Info,
         };

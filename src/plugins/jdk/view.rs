@@ -344,11 +344,31 @@ impl JdkPanel {
         .detach();
     }
 
+    /// 切换默认 JDK，并把结果同步到用户级 `JAVA_HOME` / PATH。
     fn set_default(&mut self, id: &str, cx: &mut Context<Self>) {
         match self.service.set_default(id) {
             Ok(()) => {
                 self.refresh_installs();
-                self.set_status("已切换默认 JAVA_HOME", StatusTone::Success);
+                match self.service.apply_default_to_user_env() {
+                    Ok(outcome) => {
+                        let path_note = if outcome.path_added {
+                            "已追加 %JAVA_HOME%\\bin 到用户级 PATH"
+                        } else {
+                            "用户级 PATH 已含 %JAVA_HOME%\\bin，未重复追加"
+                        };
+                        self.set_status(
+                            format!(
+                                "已设为默认：JAVA_HOME={}；{path_note}（新开的终端生效）",
+                                outcome.java_home
+                            ),
+                            StatusTone::Success,
+                        );
+                    }
+                    Err(err) => self.set_status(
+                        format!("默认已切换，但写入用户环境变量失败：{err}"),
+                        StatusTone::Warning,
+                    ),
+                }
             }
             Err(err) => self.set_status(format!("切换失败：{err}"), StatusTone::Error),
         }

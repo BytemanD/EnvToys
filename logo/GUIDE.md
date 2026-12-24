@@ -23,13 +23,13 @@
 |---|---|---|---|---|
 | Ink 墨紫 | `#1C1B29` | 28 27 41 | 31 34 0 84 | 主符号、字标 |
 | Iris 靛紫 | `#7C6CFF` | 124 108 255 | 51 58 0 0 | 品牌强调色、图标标记、状态点缀 |
-| Deep 深底 | `#15141F` | 21 20 31 | 23 26 0 88 | 应用图标底、深色界面 |
+| Deep 深底 | `#15141F` | 21 20 31 | 23 26 0 88 | 深色界面 |
 | White 白 | `#FFFFFF` | 255 255 255 | — | 反白版本、镂空槽位 |
 
 **允许的背景搭配**：
 - 白底 / 浅灰底 → Ink 符号 + Ink 字标（`envtoys-horizontal.svg`）
 - Deep 深底 → 白色反白组合（`envtoys-horizontal-reversed.svg`）
-- 深底图标位 → Iris 符号，槽位透出底色（`envtoys-app-icon.svg`）
+- 透明底 → Iris 符号，槽位为真实镂空，可叠在任意底色上（`envtoys-app-icon.svg`）
 - 单色印刷 / 复印 → 纯黑或纯白版本
 
 CMYK 与 Pantone 为屏幕色换算的近似值，正式印刷前需对照色卡确认。
@@ -58,7 +58,7 @@ logo/
 ├── envtoys-horizontal-reversed.svg # 横排反白组合（深底）
 ├── envtoys-stacked.svg            # 竖排组合
 ├── envtoys-wordmark.svg           # 纯字标
-├── envtoys-app-icon.svg           # 桌面应用图标（深底紫标）
+├── envtoys-app-icon.svg           # 桌面应用图标（透明底紫标）
 ├── preview.html                   # 标识预览板（浏览器打开）
 ├── build_logo.py                  # 主文件生成脚本
 ├── build_preview.py               # 预览板生成脚本

@@ -4,7 +4,7 @@
 //! 只渲染占位卡片，业务按钮后置，不冒充可用。视觉参照本机 Arke 截图的深色紧凑
 //! GPUI 质感：中性深色分层、紧凑间距、细边框与选中行层次。
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{AnyInputState, Input, InputEvent, InputState};
 // use gpui_kit::component::separator::Separator;
 
 use gpui_kit::component::sidebar::{
@@ -14,7 +14,7 @@ use gpui_kit::component::sidebar::{
 use gpui_kit::component::{
     ActiveTheme as _, Selectable, Sizable, StyledExt as _, TitleBar, h_flex, tag::Tag, v_flex,
 };
-use gpui_kit::{AnyElement, Context, Entity, Subscription, Window, div, px};
+use gpui_kit::{AnyElement, Context, Entity, KeyDownEvent, Subscription, Window, div, px};
 use gpui_kit::prelude::*;
 // use rusqlite::types::Type::Text;
 
@@ -104,6 +104,25 @@ impl Workbench {
             .into_iter()
             .find(|meta| meta.id == self.selected)
             .unwrap_or_else(|| registry().into_iter().next().expect("registry 非空"))
+    }
+
+    /// 快捷键：`Ctrl+K` 聚焦搜索框。Pip 模块有包搜索时优先聚焦它，其余回落到侧栏模块搜索。
+    fn handle_shortcuts(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let keystroke = &event.keystroke;
+        if !keystroke.modifiers.control || keystroke.key != "k" {
+            return;
+        }
+        let handle = if !self.show_settings && self.selected == "pip" {
+            self.pip.read(cx).search_focus_handle(cx)
+        } else {
+            AnyInputState::Input(self.search_input.clone()).focus_handle(cx)
+        };
+        window.focus(&handle, cx);
     }
 
     /// 侧栏可见模块：按置顶 / 排序权重排列，并按搜索词过滤。
@@ -259,6 +278,9 @@ impl Render for Workbench {
             .flex_col()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.handle_shortcuts(event, window, cx)
+            }))
             .child(
                 TitleBar::new()
                     .child(icons::app_logo(cx, 96.))

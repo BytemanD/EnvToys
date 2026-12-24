@@ -18,6 +18,7 @@ use crate::core::archive::{common_top_dir, extract_zip, remove_dir_tree};
 use crate::core::command::run_command_with_timeout;
 use crate::core::gh_proxy::download_candidates;
 use crate::core::service_config::ServiceConfig;
+use crate::core::user_env::{self, UserEnvOutcome};
 use crate::plugins::jdk::config_service::JdkConfig;
 use crate::plugins::jdk::feed::is_sha256_hex;
 use crate::plugins::jdk::models::{
@@ -88,6 +89,16 @@ impl JdkService {
         cfg.java_home = home.clone();
         cfg.save();
         Ok(home)
+    }
+
+    /// 把当前默认 JDK 写进用户级 `JAVA_HOME`，并确保用户级 PATH 含 `%JAVA_HOME%\bin`。
+    ///
+    /// 只改当前用户，不需要管理员权限；系统级变量与其他软件的服务不受影响。
+    pub fn apply_default_to_user_env(&self) -> Result<UserEnvOutcome, String> {
+        let home = self
+            .default_java_home()
+            .ok_or_else(|| "请先安装或选择默认 JDK".to_string())?;
+        user_env::apply_java_home(Path::new(&home))
     }
 
     /// 安装一条 JDK 归档（在线下载或本地 zip）。成功后写入 SQLite，若尚无默认 JDK 则自动设为默认。

@@ -7,7 +7,7 @@ use gpui_kit::component::{
 
 use crate::components::design::{
     EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, StatusBadge, TEXT_BASE,
-    TEXT_LG, TEXT_SM, TEXT_XS,
+    TEXT_LG, TEXT_SM, TEXT_XS, TopProgress, tabular_nums,
 };
 use crate::components::{SectionCard, icons};
 
@@ -25,7 +25,7 @@ impl JdkPanel {
                     .p(px(SPACE_4))
                     .gap(px(SPACE_3))
                     .child(self.render_header(cx))
-                    .child(self.render_install_card(cx))
+                    .child(self.render_sources(cx))
                     .child(self.render_catalog(cx))
                     .child(self.render_installed(cx)),
             )
@@ -52,7 +52,7 @@ impl JdkPanel {
                         div()
                             .text_size(px(TEXT_SM))
                             .text_color(cx.theme().muted_foreground)
-                            .child("多版本归档安装 · JAVA_HOME 切换 · 不写注册表"),
+                            .child("多版本归档安装 · 默认 JDK 写入用户环境变量 · 不写系统级注册表"),
                     ),
             )
             .child(
@@ -67,87 +67,100 @@ impl JdkPanel {
             .into_any_element()
     }
 
-    fn render_install_card(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// 两条纳管路径并列：托管安装（复制归档目录）与引用本机（只登记路径）。
+    fn render_sources(&self, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.pending.is_some();
-        SectionCard::new("jdk-install")
-            .title("安装与本地归档")
-            .trailing(
-                Button::new("jdk-import-local")
-                    .outline()
-                    .xsmall()
-                    .label("导入本机 JDK")
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.import_local(cx))),
-            )
+        let installing_zip = self
+            .pending
+            .as_deref()
+            .is_some_and(|key| key.starts_with("local-"));
+        let importing = self.pending.as_deref() == Some("__import__");
+        let picked_name = self
+            .picked_zip
+            .as_ref()
+            .and_then(|p| p.file_name().and_then(|n| n.to_str()))
+            .map(str::to_string);
+        let muted = cx.theme().muted_foreground;
+
+        h_flex()
+            .gap(px(SPACE_3))
+            .items_stretch()
             .child(
-                h_flex()
-                    .gap(px(SPACE_2))
-                    .items_center()
+                SectionCard::new("jdk-install-zip")
+                    .flex_1()
+                    .min_w_0()
+                    .title("从 zip 安装")
                     .child(
-                        div()
-                            .w(px(72.))
-                            .text_size(px(TEXT_SM))
-                            .child("安装目录"),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(TEXT_XS))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(self.service.install_root().to_string_lossy().to_string()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(TEXT_XS))
-                            .text_color(cx.theme().muted_foreground)
-                            .child("跟随「设置 → 通用配置 → 存储目录」的 apps\\jdks，每个版本独立子目录"),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap(px(SPACE_2))
-                    .items_center()
-                    .child(
-                        div()
-                            .w(px(72.))
-                            .text_size(px(TEXT_SM))
-                            .child("本地归档"),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(TEXT_XS))
-                            .text_color(cx.theme().muted_foreground)
+                        h_flex()
+                            .gap(px(SPACE_2))
+                            .items_center()
                             .child(
-                                self.picked_zip
-                                    .as_ref()
-                                    .and_then(|p| p.file_name().and_then(|n| n.to_str()))
-                                    .map(str::to_string)
-                                    .unwrap_or_else(|| {
-                                        "选择任意厂商的 JDK zip 离线包（Oracle / Temurin / Corretto 等）"
-                                            .to_string()
-                                    }),
-                            ),
+                                Button::new("jdk-pick-zip")
+                                    .outline()
+                                    .xsmall()
+                                    .label("选择 zip")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _, _, cx| this.pick_zip(cx))),
+                            )
+                            .child(match picked_name {
+                                Some(name) => div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(TEXT_SM))
+                                    .text_ellipsis()
+                                    .child(name)
+                                    .into_any_element(),
+                                None => div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(TEXT_XS))
+                                    .text_color(muted)
+                                    .text_ellipsis()
+                                    .child("任意厂商 JDK zip（Oracle / Temurin / Corretto）")
+                                    .into_any_element(),
+                            }),
                     )
-                    .child(div().w(px(260.)).child(Input::new(&self.sha_input).small()))
-                    .child(
-                        Button::new("jdk-pick-zip")
-                            .outline()
-                            .small()
-                            .label("选择 zip")
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.pick_zip(cx))),
-                    )
-                    .child(
+                    .child(Input::new(&self.sha_input).small())
+                    .child(div().flex_1())
+                    .child(h_flex().justify_end().child(
                         Button::new("jdk-install-local")
                             .primary()
                             .small()
-                            .label("安装本地 zip")
+                            .label(if installing_zip { "安装中" } else { "安装本地 zip" })
                             .disabled(busy || self.picked_zip.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.install_local_zip(cx)
-                            })),
-                    ),
+                            .when(installing_zip, |button| {
+                                button.child(Spinner::new().xsmall())
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.install_local_zip(cx))),
+                    )),
+            )
+            .child(
+                SectionCard::new("jdk-import-local")
+                    .flex_1()
+                    .min_w_0()
+                    .title("引用本机 JDK")
+                    .child(
+                        div()
+                            .text_size(px(TEXT_XS))
+                            .text_color(muted)
+                            .child("适用于安装器安装或手动解压的 JDK：读取目录下的 bin\\java.exe，登记 JAVA_HOME。"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(TEXT_XS))
+                            .text_color(muted)
+                            .child("不复制、不移动文件；移除记录不会影响本机 JDK。"),
+                    )
+                    .child(div().flex_1())
+                    .child(h_flex().justify_end().child(
+                        Button::new("jdk-import-local-btn")
+                            .primary()
+                            .small()
+                            .label(if importing { "识别中" } else { "导入本机 JDK" })
+                            .disabled(busy)
+                            .when(importing, |button| button.child(Spinner::new().xsmall()))
+                            .on_click(cx.listener(|this, _, _, cx| this.import_local(cx))),
+                    )),
             )
             .into_any_element()
     }
@@ -227,15 +240,24 @@ impl JdkPanel {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .id("jdk-catalog-list")
-                    .overflow_y_scrollbar()
-                    .children(self.render_catalog_rows(cx)),
+                    .relative()
+                    .child(
+                        div()
+                            .size_full()
+                            .id("jdk-catalog-list")
+                            .overflow_y_scrollbar()
+                            .children(self.render_catalog_rows(cx)),
+                    )
+                    // 已有旧数据时不清空列表，只在顶部扫一条细进度条。
+                    .when(self.catalog_loading && !self.releases.is_empty(), |this| {
+                        this.child(TopProgress)
+                    }),
             )
             .into_any_element()
     }
 
     fn render_catalog_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if self.catalog_loading {
+        if self.catalog_loading && self.releases.is_empty() {
             return vec![div().py(px(SPACE_2)).child(ListSkeleton::new(4)).into_any_element()];
         }
         if let Some(err) = &self.catalog_error {
@@ -292,6 +314,7 @@ impl JdkPanel {
                         div()
                             .w(px(80.))
                             .text_size(px(TEXT_SM))
+                            .font_features(tabular_nums())
                             .child(size),
                     )
                     .child(
@@ -299,6 +322,7 @@ impl JdkPanel {
                             .flex_1()
                             .text_size(px(TEXT_XS))
                             .text_color(cx.theme().muted_foreground)
+                            .font_features(tabular_nums())
                             .child(sha),
                     )
                     .child(
