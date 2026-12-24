@@ -47,7 +47,14 @@ impl JdkPanel {
             .child(
                 v_flex()
                     .gap(px(2.))
-                    .child(div().text_size(px(TEXT_LG)).font_medium().child("JDK 管理"))
+                    .child(
+                        h_flex()
+                            .gap(px(SPACE_2))
+                            .text_size(px(TEXT_LG))
+                            .font_medium()
+                            .child(icons::img_openjdk().size(px(28.)))
+                            .child("JDK 管理"),
+                    )
                     .child(
                         div()
                             .text_size(px(TEXT_SM))
@@ -59,12 +66,6 @@ impl JdkPanel {
                 h_flex()
                     .items_center()
                     .gap(px(SPACE_2))
-                    .child(
-                        Button::new("maven")
-                        .outline()
-                        .icon(icons::icon_maven())
-                        .label("Maven")
-                    )
                     .child(
                         Button::new("jdk-open-zip-dialog")
                             .outline()
@@ -293,21 +294,24 @@ impl JdkPanel {
             .min_h_0()
             .title("已安装 / 已导入的 JDK")
             .trailing(
-                h_flex().gap(px(SPACE_2)).child(
-                    Button::new("jdk-apply-nacos")
-                        .outline()
-                        .label("默认JDK应用到系统")
-                        .disabled(self.installs.is_empty())
-                        .on_click(cx.listener(|this, _, _, cx| this.apply_to_nacos(cx))),
-                ).child(
-                    Button::new("jdk-refresh")
-                        .ghost()
-                        .icon(icons::icon_refresh())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.refresh_installs();
-                            cx.notify();
-                        })),
-                )
+                h_flex()
+                    .gap(px(SPACE_2))
+                    .child(
+                        Button::new("jdk-apply-nacos")
+                            .outline()
+                            .label("默认JDK应用到系统")
+                            .disabled(self.installs.is_empty())
+                            .on_click(cx.listener(|this, _, _, cx| this.apply_to_nacos(cx))),
+                    )
+                    .child(
+                        Button::new("jdk-refresh")
+                            .ghost()
+                            .icon(icons::icon_refresh())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.refresh_installs();
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(
                 h_flex()

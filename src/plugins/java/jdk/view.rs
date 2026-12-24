@@ -20,9 +20,9 @@ use gpui_kit::{AnyElement, Context, Entity, Window, div, px};
 
 use crate::components::design::{SPACE_2, SPACE_3, TEXT_SM, TEXT_XS};
 use crate::components::icons;
-use crate::plugins::jdk::feed::{self, MIN_MAJOR};
-use crate::plugins::jdk::models::{JdkInstall, JdkRelease, parse_major, size_label};
-use crate::plugins::jdk::service::JdkService;
+use crate::plugins::java::jdk::feed::{self, MIN_MAJOR};
+use crate::plugins::java::jdk::models::{JdkInstall, JdkRelease, parse_major, size_label};
+use crate::plugins::java::jdk::service::JdkService;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum StatusTone {

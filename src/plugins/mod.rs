@@ -1,4 +1,4 @@
-pub mod jdk;
+pub mod java;
 pub mod mysql;
 pub mod nacos;
 pub mod pip;
@@ -25,7 +25,7 @@ pub fn registry() -> Vec<PluginMeta> {
         PluginMeta {
             id: "jdk",
             name: "Java",
-            description: "多版本归档安装 · JAVA_HOME 切换",
+            description: "JDK / Maven 多版本归档安装 · 环境变量切换",
             icon: || icons::icon_java(),
             group: GROUP_RUNTIME,
             order: 30,

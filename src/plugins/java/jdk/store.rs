@@ -10,7 +10,7 @@ use rusqlite::params;
 
 use crate::core::db::AppDatabase;
 use crate::core::paths::AppPaths;
-use crate::plugins::jdk::models::JdkInstall;
+use crate::plugins::java::jdk::models::JdkInstall;
 
 #[derive(Debug, Clone)]
 pub struct JdkStore {

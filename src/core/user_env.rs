@@ -13,9 +13,11 @@ use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, RegType};
 /// 用户级环境变量所在的注册表键。
 const ENV_KEY: &str = "Environment";
 const JAVA_HOME_VALUE: &str = "JAVA_HOME";
+const MAVEN_HOME_VALUE: &str = "MAVEN_HOME";
 const PATH_VALUE: &str = "Path";
 /// 追加到用户级 PATH 的条目；保持字面量，由系统在使用时展开。
 const JAVA_BIN_ENTRY: &str = "%JAVA_HOME%\\bin";
+const MAVEN_BIN_ENTRY: &str = "%MAVEN_HOME%\\bin";
 
 /// 一次写入的结果，供状态栏提示与排查。
 #[derive(Clone, Debug)]
@@ -28,26 +30,99 @@ pub struct UserEnvOutcome {
     pub previous_path: String,
 }
 
+/// 一次通用 `*HOME` 环境变量写入的结果。
+#[derive(Clone, Debug)]
+pub struct HomeEnvOutcome {
+    pub name: &'static str,
+    pub value: String,
+    pub path_added: bool,
+    pub previous_path: String,
+}
+
 /// 写入用户级 `JAVA_HOME`，并确保用户级 PATH 含 `%JAVA_HOME%\bin`。
 ///
 /// 只改当前用户（不需要管理员权限），系统级变量与服务运行环境不受影响。
 pub fn apply_java_home(home: &Path) -> Result<UserEnvOutcome, String> {
-    let home_str = home.to_string_lossy().to_string();
-    if !home.join("bin").join("java.exe").is_file() {
-        return Err(format!("{home_str} 下没有 bin\\java.exe，不是有效 JDK 目录"));
+    let outcome = apply_home_env(
+        JAVA_HOME_VALUE,
+        JAVA_BIN_ENTRY,
+        home,
+        |dir| {
+            if !dir.join("bin").join("java.exe").is_file() {
+                return Err(format!(
+                    "{} 下没有 bin\\java.exe，不是有效 JDK 目录",
+                    dir.display()
+                ));
+            }
+            Ok(())
+        },
+    )?;
+    Ok(UserEnvOutcome {
+        java_home: outcome.value,
+        path_added: outcome.path_added,
+        previous_path: outcome.previous_path,
+    })
+}
+
+/// 写入用户级 `MAVEN_HOME`，并确保用户级 PATH 含 `%MAVEN_HOME%\bin`。
+pub fn apply_maven_home(home: &Path) -> Result<HomeEnvOutcome, String> {
+    apply_home_env(
+        MAVEN_HOME_VALUE,
+        MAVEN_BIN_ENTRY,
+        home,
+        |dir| {
+            if !dir.join("bin").join("mvn.cmd").is_file() && !dir.join("bin").join("mvn").is_file() {
+                return Err(format!(
+                    "{} 下没有 bin\\mvn.cmd，不是有效 Maven 目录",
+                    dir.display()
+                ));
+            }
+            Ok(())
+        },
+    )
+}
+
+/// 读取当前生效的用户级 `MAVEN_HOME`：优先注册表，回退到本进程环境变量。
+pub fn read_maven_home() -> Option<String> {
+    read_home_env(MAVEN_HOME_VALUE)
+}
+
+/// 没有默认 Maven 时清除用户级 `MAVEN_HOME`，保留 PATH 中的条目避免误伤其它配置。
+pub fn clear_maven_home() -> Result<(), String> {
+    let key = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(ENV_KEY, KEY_READ | KEY_WRITE)
+        .map_err(|err| format!("打开用户环境变量注册表失败：{err}"))?;
+    match key.delete_value(MAVEN_HOME_VALUE) {
+        Ok(()) => {
+            broadcast_environment_change();
+            Ok(())
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("清除用户级 MAVEN_HOME 失败：{err}")),
     }
+}
+
+/// 通用 `*HOME` 写入：写变量值、按需以 `REG_EXPAND_SZ` 追加 PATH 并广播变更。
+fn apply_home_env(
+    name: &'static str,
+    bin_entry: &str,
+    home: &Path,
+    validate: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<HomeEnvOutcome, String> {
+    validate(home)?;
+    let home_str = home.to_string_lossy().to_string();
 
     let key = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey_with_flags(ENV_KEY, KEY_READ | KEY_WRITE)
         .map_err(|err| format!("打开用户环境变量注册表失败：{err}"))?;
 
-    key.set_value(JAVA_HOME_VALUE, &home_str)
-        .map_err(|err| format!("写入用户级 JAVA_HOME 失败：{err}"))?;
+    key.set_value(name, &home_str)
+        .map_err(|err| format!("写入用户级 {name} 失败：{err}"))?;
 
     let previous_path = read_path(&key)?;
-    let path_added = !contains_entry(&previous_path, JAVA_BIN_ENTRY);
+    let path_added = !contains_entry(&previous_path, bin_entry);
     if path_added {
-        let updated = append_entry(&previous_path, JAVA_BIN_ENTRY);
+        let updated = append_entry(&previous_path, bin_entry);
         key.set_raw_value(
             PATH_VALUE,
             &encode_string(&updated, RegType::REG_EXPAND_SZ),
@@ -57,29 +132,34 @@ pub fn apply_java_home(home: &Path) -> Result<UserEnvOutcome, String> {
 
     broadcast_environment_change();
 
-    Ok(UserEnvOutcome {
-        java_home: home_str,
+    Ok(HomeEnvOutcome {
+        name,
+        value: home_str,
         path_added,
         previous_path,
     })
+}
+
+fn read_home_env(name: &str) -> Option<String> {
+    let from_registry = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(ENV_KEY, KEY_READ)
+        .ok()
+        .and_then(|key| key.get_raw_value(name).ok())
+        .map(|raw| decode_string(&raw.bytes));
+    from_registry
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            std::env::var(name)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
 }
 
 /// 读取当前生效的用户级 `JAVA_HOME`：优先注册表，回退到本进程环境变量。
 ///
 /// 服务部署（Nacos WinSW XML）用它在用户没显式配置 JDK 时兜底。
 pub fn read_java_home() -> Option<String> {
-    let from_registry = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey_with_flags(ENV_KEY, KEY_READ)
-        .ok()
-        .and_then(|key| key.get_raw_value(JAVA_HOME_VALUE).ok())
-        .map(|raw| decode_string(&raw.bytes));
-    from_registry
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            std::env::var(JAVA_HOME_VALUE)
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-        })
+    read_home_env(JAVA_HOME_VALUE)
 }
 
 fn read_path(key: &RegKey) -> Result<String, String> {    match key.get_raw_value(PATH_VALUE) {
@@ -172,6 +252,9 @@ mod tests {
         assert!(contains_entry(r"%java_home%/bin/;C:\tools", JAVA_BIN_ENTRY));
         assert!(!contains_entry(r"C:\tools;%JAVA_HOME%\jre\bin", JAVA_BIN_ENTRY));
         assert!(!contains_entry("", JAVA_BIN_ENTRY));
+        assert!(contains_entry(r"C:\tools;%MAVEN_HOME%\bin", MAVEN_BIN_ENTRY));
+        assert!(contains_entry(r"%maven_home%/bin/;C:\tools", MAVEN_BIN_ENTRY));
+        assert!(!contains_entry(r"C:\tools;%MAVEN_HOME%\boot", MAVEN_BIN_ENTRY));
     }
 
     #[test]

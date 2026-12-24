@@ -6,6 +6,7 @@
 pub mod design;
 pub mod section_card;
 pub mod icons;
+pub mod typography;
 
 pub use design::{EmptyState, ListSkeleton, StatusBadge};
 pub use section_card::SectionCard;

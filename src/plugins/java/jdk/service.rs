@@ -20,13 +20,13 @@ use crate::core::download::{DownloadPolicy, download_to_file};
 use crate::core::gh_proxy::download_candidates;
 use crate::core::service_config::ServiceConfig;
 use crate::core::user_env::{self, UserEnvOutcome};
-use crate::plugins::jdk::config_service::JdkConfig;
-use crate::plugins::jdk::feed::is_sha256_hex;
-use crate::plugins::jdk::models::{
+use crate::plugins::java::jdk::config_service::JdkConfig;
+use crate::plugins::java::jdk::feed::is_sha256_hex;
+use crate::plugins::java::jdk::models::{
     JdkInstall, JdkRelease, install_id, is_java_home, java_executable, parse_java_version,
     parse_major, resolve_java_home,
 };
-use crate::plugins::jdk::store::{JdkStore, now_epoch_secs};
+use crate::plugins::java::jdk::store::{JdkStore, now_epoch_secs};
 
 const JAVA_VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -452,7 +452,7 @@ impl Drop for Cleanup {
 mod tests {
     use super::*;
     use std::io::Write;
-    use crate::plugins::jdk::models::java_exe_name;
+    use crate::plugins::java::jdk::models::java_exe_name;
     use zip::write::SimpleFileOptions;
     use zip::ZipWriter;
 

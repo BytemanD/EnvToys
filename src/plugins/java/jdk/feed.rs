@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::plugins::jdk::models::{JdkRelease, install_id};
+use crate::plugins::java::jdk::models::{JdkRelease, install_id};
 
 pub const ADOPTIUM_RELEASES_URL: &str = "https://api.adoptium.net/v3/info/available_releases";
 pub const ADOPTIUM_VENDOR: &str = "Temurin";

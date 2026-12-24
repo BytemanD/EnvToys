@@ -133,6 +133,19 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             managed INTEGER NOT NULL DEFAULT 1,
             created_at INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS maven_installs (
+            id TEXT PRIMARY KEY,
+            version TEXT NOT NULL,
+            family INTEGER NOT NULL,
+            install_dir TEXT NOT NULL,
+            maven_home TEXT NOT NULL,
+            source_url TEXT NOT NULL DEFAULT '',
+            sha512 TEXT NOT NULL DEFAULT '',
+            is_default INTEGER NOT NULL DEFAULT 0,
+            managed INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL
+        );
         "#,
     )
 }

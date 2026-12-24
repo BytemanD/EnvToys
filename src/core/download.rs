@@ -1,6 +1,6 @@
-//! HTTP 下载：候选地址回退、卡死 / 低速判定与流式 SHA-256 计算。
+//! HTTP 下载：候选地址回退、卡死 / 低速判定与流式 SHA-256 / SHA-512 计算。
 //!
-//! JDK 归档、MySQL 归档与 WinSW 单文件下载共用同一套流式写入逻辑；
+//! JDK 归档、Maven 归档、MySQL 归档与 WinSW 单文件下载共用同一套流式写入逻辑；
 //! 各模块只负责生成候选地址、决定落盘位置与阈值。
 
 use std::fs::File;
@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 
 /// 下载策略：超时、卡死 / 低速阈值与最小体积，由调用方按文件体量决定。
 #[derive(Debug, Clone)]
@@ -44,6 +44,10 @@ pub struct DownloadOutcome {
     pub size: u64,
     /// 下载内容的 SHA-256（小写十六进制）。
     pub sha256: String,
+    /// 下载内容的 SHA-512（小写十六进制，供 Apache 归档校验）。
+    pub sha512: String,
+    /// 实际下载成功的候选地址（用于记录镜像来源）。
+    pub url: String,
 }
 
 /// 按候选地址顺序下载到 `dest`，任一成功即返回；全部失败返回汇总错误。
@@ -68,9 +72,11 @@ pub fn download_to_file(
         tracing::info!(attempt = idx + 1, url, "download: trying candidate");
         match agent.get(url).call() {
             Ok(response) => match stream_to_file(response.into_reader(), dest, policy) {
-                Ok(outcome) => {
+                Ok(mut outcome) => {
+                    outcome.url = url.clone();
                     tracing::info!(
                         attempt = idx + 1,
+                        url,
                         size = outcome.size,
                         sha256 = %outcome.sha256,
                         "download: candidate succeeded"
@@ -100,7 +106,8 @@ fn stream_to_file(
     policy: &DownloadPolicy,
 ) -> Result<DownloadOutcome, String> {
     let mut file = File::create(dest).map_err(|err| format!("创建临时文件失败：{err}"))?;
-    let mut hasher = Sha256::new();
+    let mut sha256 = Sha256::new();
+    let mut sha512 = Sha512::new();
     let mut buf = [0u8; 128 * 1024];
     let mut total = 0u64;
     let mut last_read = SystemTime::now();
@@ -123,7 +130,8 @@ fn stream_to_file(
             ));
         }
         last_read = now;
-        hasher.update(&buf[..read]);
+        sha256.update(&buf[..read]);
+        sha512.update(&buf[..read]);
         file.write_all(&buf[..read])
             .map_err(|err| format!("写入临时文件失败：{err}"))?;
         total += read as u64;
@@ -149,6 +157,8 @@ fn stream_to_file(
     }
     Ok(DownloadOutcome {
         size: total,
-        sha256: hex::encode(hasher.finalize()),
+        sha256: hex::encode(sha256.finalize()),
+        sha512: hex::encode(sha512.finalize()),
+        url: String::new(),
     })
 }

@@ -27,7 +27,7 @@ use crate::core::paths::AppPaths;
 use crate::core::plugin::{
     GROUP_MIDDLEWARE, GROUP_RUNTIME, GROUP_STORAGE, PluginMeta,
 };
-use crate::plugins::jdk::view::JdkPanel;
+use crate::plugins::java::JavaPanel;
 use crate::plugins::mysql::view::MysqlPanel;
 use crate::plugins::nacos::view::NacosPanel;
 use crate::plugins::pip::view::PipPanel;
@@ -39,7 +39,7 @@ pub struct Workbench {
     show_settings: bool,
     pip: Entity<PipPanel>,
     nacos: Entity<NacosPanel>,
-    jdk: Entity<JdkPanel>,
+    java: Entity<JavaPanel>,
     mysql: Entity<MysqlPanel>,
     settings: Entity<SettingsPanel>,
     search_input: Entity<InputState>,
@@ -53,7 +53,7 @@ impl Workbench {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let pip = cx.new(|cx| PipPanel::new(window, cx));
         let nacos = cx.new(|cx| NacosPanel::new(window, cx));
-        let jdk = cx.new(|cx| JdkPanel::new(window, cx));
+        let java = cx.new(|cx| JavaPanel::new(window, cx));
         let mysql = cx.new(|cx| MysqlPanel::new(window, cx));
         let prefs = cx.new(|cx| PreferencesPanel::new(window, cx));
         let workbench_weak = cx.entity().downgrade();
@@ -76,7 +76,7 @@ impl Workbench {
             show_settings: false,
             pip,
             nacos,
-            jdk,
+            java,
             mysql,
             // prefs,
             settings,
@@ -400,7 +400,7 @@ impl Workbench {
                 match meta.id {
                     "pip" => self.pip.clone().into_any_element(),
                     "nacos" => self.nacos.clone().into_any_element(),
-                    "jdk" => self.jdk.clone().into_any_element(),
+                    "jdk" => self.java.clone().into_any_element(),
                     "mysql" => self.mysql.clone().into_any_element(),
                     _ => self.render_placeholder(&meta, cx),
                 }
