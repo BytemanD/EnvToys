@@ -24,10 +24,11 @@ use crate::components::view_switch::ListViewMode;
 use crate::components::icons;
 use crate::plugins::java::maven::feed;
 use crate::plugins::java::maven::models::{
-    MavenInstall, MavenRelease, MirrorPreset, is_sha512_hex, parse_local_repository, version_family,
+    MavenInstall, MavenRelease, MirrorPreset, compare_versions, is_same_version, is_sha512_hex,
+    parse_local_repository, version_family,
 };
 use crate::plugins::java::maven::service::MavenService;
-use crate::plugins::java::maven::table::{MavenTableDelegate, MavenTableRow};
+use crate::plugins::java::maven::table::{MavenTableDelegate, MavenVersionRow};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum StatusTone {
@@ -118,33 +119,97 @@ impl MavenPanel {
             .collect()
     }
 
-    /// 按当前视图模式与系列筛选生成单表行序列；「全部」用分组行分隔两段。
-    pub(super) fn table_rows(&self) -> Vec<MavenTableRow> {
-        let mut rows = Vec::new();
+    /// 按当前视图模式生成合并后的版本行：同一版本的在线条目与本机副本合为一行。
+    ///
+    /// 与 JDK 一致，不再区分「在线组 / 已安装组」；安装副本无论当前模式都挂到
+    /// 对应在线行，这样「在线」视图也能显示已安装状态并阻止重复安装。
+    pub(super) fn version_rows(&self) -> Vec<MavenVersionRow> {
         let show_installed = self.view_mode.includes_installed();
         let show_online = self.view_mode.includes_online();
+        let releases = self.visible_releases();
 
-        if show_installed && !self.installs.is_empty() {
-            if show_online {
-                rows.push(MavenTableRow::Group(format!(
-                    "已安装 ({})",
-                    self.installs.len()
-                )));
-            }
-            rows.extend(self.installs.iter().cloned().map(MavenTableRow::Installed));
-        }
+        let mut release_index_of_install: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
         if show_online {
-            let releases = self.visible_releases();
-            if !releases.is_empty() {
-                if show_installed {
-                    rows.push(MavenTableRow::Group(format!(
-                        "在线版本（Apache 归档 · {}）",
-                        releases.len()
-                    )));
+            for install in &self.installs {
+                let best = releases
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(ix, release)| {
+                        crate::plugins::java::maven::models::version_match_score(
+                            install.family,
+                            &install.version,
+                            release.family,
+                            &release.version,
+                        )
+                        .map(|score| {
+                            let len_gap = install
+                                .version
+                                .split(|c: char| !c.is_ascii_digit())
+                                .filter(|s| !s.is_empty())
+                                .count()
+                                .abs_diff(
+                                    release
+                                        .version
+                                        .split(|c: char| !c.is_ascii_digit())
+                                        .filter(|s| !s.is_empty())
+                                        .count(),
+                                );
+                            (score, usize::MAX - len_gap, ix)
+                        })
+                    })
+                    .max();
+                if let Some((_, _, ix)) = best {
+                    release_index_of_install.insert(install.id.clone(), ix);
                 }
-                rows.extend(releases.into_iter().map(MavenTableRow::Online));
             }
         }
+
+        let mut rows: Vec<MavenVersionRow> = Vec::new();
+        if show_online {
+            for release in &releases {
+                rows.push(MavenVersionRow {
+                    release: Some(release.clone()),
+                    installs: Vec::new(),
+                });
+            }
+        }
+
+        for install in &self.installs {
+            let release_ix = if show_online {
+                release_index_of_install.get(&install.id).copied()
+            } else {
+                None
+            };
+            if let Some(ix) = release_ix {
+                if let Some(group) = rows.get_mut(ix) {
+                    group.installs.push(install.clone());
+                    continue;
+                }
+            }
+            if show_installed {
+                if let Some(group) = rows.iter_mut().find(|row| {
+                    row.release.is_none()
+                        && row.installs.iter().any(|existing| {
+                            is_same_version(
+                                existing.family,
+                                &existing.version,
+                                install.family,
+                                &install.version,
+                            )
+                        })
+                }) {
+                    group.installs.push(install.clone());
+                } else {
+                    rows.push(MavenVersionRow {
+                        release: None,
+                        installs: vec![install.clone()],
+                    });
+                }
+            }
+        }
+
+        rows.sort_by(|a, b| compare_versions(&b.sort_version(), &a.sort_version()));
         rows
     }
 

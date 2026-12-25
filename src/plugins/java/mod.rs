@@ -67,13 +67,13 @@ impl Render for JavaPanel {
                                     }))
                                     .child(
                                         Tab::new()
-                                            .prefix(icons::icon_openjdk().ml_2().size(px(15.)))
+                                            // .prefix(icons::icon_openjdk().ml_2().size(px(15.)))
                                             .label("JDK")
                                             .when(selected == 0, |tab| tab.font_medium()),
                                     )
                                     .child(
                                         Tab::new()
-                                            .prefix(icons::icon_maven().ml_2().size(px(15.)))
+                                            // .prefix(icons::icon_maven().ml_2().size(px(15.)))
                                             .label("Maven")
                                             .when(selected == 1, |tab| tab.font_medium()),
                                     ),

@@ -146,6 +146,39 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     left.len().cmp(&right.len())
 }
 
+/// 版本匹配分数：主系列一致且版本段前缀一致时返回匹配段数。
+///
+/// 允许本机探测版本省略尾段（如 `3.9.9` 可匹配在线 `3.9.9`，
+/// 也兼容带前缀的 `apache-maven-3.9.9`）。
+pub fn version_match_score(
+    major_a: u32,
+    version_a: &str,
+    major_b: u32,
+    version_b: &str,
+) -> Option<usize> {
+    if major_a != major_b {
+        return None;
+    }
+    let parse = |text: &str| -> Vec<u64> {
+        text.split(|c: char| !c.is_ascii_digit())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<u64>().ok())
+            .collect()
+    };
+    let left = parse(version_a);
+    let right = parse(version_b);
+    if left.is_empty() || right.is_empty() {
+        return None;
+    }
+    let common = left.iter().zip(right.iter()).take_while(|(l, r)| l == r).count();
+    let matched = common == left.len().min(right.len());
+    matched.then_some(common)
+}
+
+pub fn is_same_version(major_a: u32, version_a: &str, major_b: u32, version_b: &str) -> bool {
+    version_match_score(major_a, version_a, major_b, version_b).is_some()
+}
+
 /// 从 `Apache Maven 3.9.16 (...)` 输出中解析版本。
 pub fn parse_maven_version(output: &str) -> Option<String> {
     for line in output.lines() {
