@@ -1,11 +1,9 @@
-//! MySQL 视图弹窗：在线下载部署确认与删除确认。
-//!
-//! 方法挂在 [`super::MysqlPanel`] 上，只负责弹窗内容与确认回调。
-
 use super::*;
+use crate::components::design::{RADIUS_SM, SPACE_3};
+use crate::components::typography::{body, muted};
 
 impl MysqlPanel {
-    /// 在线下载并部署确认弹窗：确认后才开始下载 zip 并走部署流程。
+    /// 在线下载并部署确认弹窗。
     pub(crate) fn open_online_deploy_dialog(
         &mut self,
         version: String,
@@ -30,17 +28,12 @@ impl MysqlPanel {
                 .title("确认下载并部署")
                 .width(px(460.))
                 .content(move |content, _window, cx| {
-                    content.gap(px(SPACE_3))
-                        .child(body(format!(
-                            "将下载 MySQL {version_content} 并部署为本地服务："
-                        )))
+                    content
+                        .gap(px(SPACE_3))
+                        .child(body(format!("将下载 MySQL {version_content} 并部署为本地服务")))
                         .child(muted(format!(
-                            "· 文件：{name_content}\n· 端口：{port}（多版本共存须互不相同）\n· 来源：官方 CDN / 国内镜像，失败自动回退\n· 校验：{}",
-                            if has_checksum {
-                                "SHA-256 校验（可用）"
-                            } else {
-                                "无 SHA-256 清单，仅校验归档体积与包内容"
-                            }
+                            "• 文件：{name_content}\n• 端口：{port}（多版本服务须互不相同）\n• 来源：官方 CDN / 镜像，失败自动切换\n• 校验：{}",
+                            if has_checksum { "SHA-256 校验（可用）" } else { "无 SHA-256 清单，不校验归档但仍校验内容" }
                         )))
                         .child(
                             div()
@@ -50,9 +43,7 @@ impl MysqlPanel {
                                 .bg(cx.theme().warning.opacity(0.10))
                                 .border_1()
                                 .border_color(cx.theme().warning.opacity(0.25))
-                                .child(muted(
-                                    "部署会初始化 data 目录（root 初始空密码）并注册 WinSW 服务。",
-                                ).color(cx.theme().warning)),
+                                .child(muted("会初始化 data 目录（root 初始无密码）并注册 WinSW 服务").color(cx.theme().warning)),
                         )
                 })
                 .footer(
@@ -75,7 +66,7 @@ impl MysqlPanel {
         });
     }
 
-    /// 删除实例确认弹窗：确认后才卸载服务并删除本地目录。
+    /// 删除实例确认弹窗。
     pub(crate) fn open_delete_dialog(
         &mut self,
         idx: usize,
@@ -88,11 +79,7 @@ impl MysqlPanel {
         let Some(instance) = self.instances.get(idx).cloned() else {
             return;
         };
-        if self
-            .row_action
-            .as_ref()
-            .is_some_and(|(id, _)| id == &instance.service_id)
-        {
+        if self.row_action.as_ref().is_some_and(|(id, _)| id == &instance.service_id) {
             return;
         }
         let weak = cx.weak_entity();
@@ -107,7 +94,8 @@ impl MysqlPanel {
                 .title("确认删除实例")
                 .width(px(460.))
                 .content(move |content, _window, cx| {
-                    content.gap(px(SPACE_3))
+                    content
+                        .gap(px(SPACE_3))
                         .child(
                             div()
                                 .px(px(SPACE_3))
@@ -126,24 +114,18 @@ impl MysqlPanel {
                     DialogFooter::new()
                         .child(DialogClose::new().trigger(|b| b.outline().label("取消")))
                         .child(DialogAction::new().child(
-                            Button::new("mysql-delete-confirm")
-                                .danger()
-                                .label("删除")
-                                .on_click(move |_event, window, cx| {
+                            Button::new("mysql-delete-confirm").danger().label("删除").on_click(
+                                move |_event, window, cx| {
                                     if let Some(this) = weak_c.upgrade() {
                                         this.update(cx, |this, cx| {
-                                            // 弹窗期间列表可能已刷新，按服务 id 重新定位目标行。
-                                            if let Some(pos) = this
-                                                .instances
-                                                .iter()
-                                                .position(|i| i.service_id == service_id_confirm)
-                                            {
+                                            if let Some(pos) = this.instances.iter().position(|i| i.service_id == service_id_confirm) {
                                                 this.delete_instance(pos, cx);
                                             }
                                         });
                                     }
                                     window.close_dialog(cx);
-                                }),
+                                },
+                            ),
                         )),
                 )
         });

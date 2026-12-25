@@ -201,6 +201,18 @@ impl JdkPanel {
         let _ = self.table_state.update(cx, |table, cx| table.refresh(cx));
     }
 
+    /// 合并刷新：按当前视图刷新本机安装状态和/或在线目录。
+    fn refresh_current(&mut self, cx: &mut Context<Self>) {
+        if self.view_mode.includes_installed() {
+            self.refresh_installs(cx);
+        }
+        if self.view_mode.includes_online() {
+            self.load_catalog(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
     fn set_view_mode(&mut self, mode: ListViewMode, cx: &mut Context<Self>) {
         if self.view_mode == mode {
             return;

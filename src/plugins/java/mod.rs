@@ -10,7 +10,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, Render, Window, div, px};
 
 use crate::components::design::{SPACE_1, SPACE_3, card_border};
-use crate::components::icons;
 use crate::plugins::java::jdk::view::JdkPanel;
 use crate::plugins::java::maven::view::MavenPanel;
 
@@ -92,3 +91,4 @@ impl Render for JavaPanel {
             )
     }
 }
+

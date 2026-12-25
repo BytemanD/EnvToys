@@ -129,27 +129,13 @@ impl MavenPanel {
             title_row = title_row.child(self.render_family_chips(cx));
         }
 
-        let mut trailing = h_flex().items_center().gap(px(SPACE_2));
-        if show_installed {
-            trailing = trailing.child(
-                Button::new("maven-refresh-installed")
-                    .ghost()
-                    .icon(icons::icon_refresh())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.refresh_installs(cx);
-                        cx.notify();
-                    })),
-            );
-        }
-        if show_online {
-            trailing = trailing.child(
-                Button::new("maven-refresh-catalog")
-                    .ghost()
-                    .icon(icons::icon_refresh())
-                    .disabled(busy || self.catalog_loading)
-                    .on_click(cx.listener(|this, _, _, cx| this.load_catalog(cx))),
-            );
-        }
+        let trailing = h_flex().items_center().gap(px(SPACE_2)).child(
+            Button::new("maven-refresh")
+                .ghost()
+                .icon(icons::icon_refresh())
+                .disabled(busy || self.catalog_loading)
+                .on_click(cx.listener(|this, _, _, cx| this.refresh_current(cx))),
+        );
 
         let has_installed = show_installed && !self.installs.is_empty();
         let has_online = show_online && !self.visible_releases().is_empty();

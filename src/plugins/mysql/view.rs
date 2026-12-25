@@ -1,7 +1,7 @@
-//! MySQL 模块界面层：离线包部署、端口配置、服务生命周期操作与多版本列表。
+//! MySQL 模块界面层：在线目录 + 本地 zip/在线一键部署、默认端口配置、
+//! WinSW 服务生命周期与版本/实例列表。
 //!
-//! 业务规则复用 `service` / `config_service`；本文件只维护视图状态、后台任务调度
-//! 与标准组件渲染。所有子进程 / 文件选择都在后台执行器里跑，UI 线程不阻塞。
+//! 下载、解压、子进程与文件选择都在后台执行器里跑，UI 线程不阻塞。
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -9,27 +9,22 @@ use std::time::Instant;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable, Sizable,
+    ActiveTheme as _, Disableable,
     button::{Button, ButtonVariants as _},
     dialog::{DialogAction, DialogClose, DialogFooter},
     h_flex,
     input::{Input, InputEvent, InputState},
-    scroll::ScrollableElement,
     spinner::Spinner,
     status_bar::StatusBar,
-    table::{DataTable, TableEvent, TableState},
-    tag::Tag,
+    table::TableState,
     v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Subscription, Window, div, px};
 
-use crate::components::design::{
-    EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SharedRowSelection,
-    TopProgress, row_selection,
-};
-use crate::components::typography::{body, caption, label, muted, section_title, subtitle, title};
-use crate::components::{SectionCard, icons};
+use crate::components::design::SPACE_2;
+use crate::components::typography::label;
+use crate::components::view_switch::ListViewMode;
 use crate::core::elevation::is_elevated;
 use crate::core::winsw::{
     POLL_INTERVAL, POLL_TIMEOUT, SETTLE_TIMEOUT, display_status_during_action, is_non_terminal,
@@ -39,9 +34,8 @@ use crate::plugins::mysql::config_service::{DEFAULT_PORT, MysqlConfig};
 use crate::plugins::mysql::feed::{self, VersionFamily};
 use crate::plugins::mysql::models::{ActionOutcome, InstanceAction, MysqlInstance, ServiceStatus};
 use crate::plugins::mysql::service::MysqlService;
-use crate::plugins::mysql::table::MysqlTableDelegate;
+use crate::plugins::mysql::table::{MysqlTableDelegate, MysqlVersionRow};
 
-/// 状态栏消息语气。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum StatusTone {
     #[default]
@@ -52,38 +46,33 @@ enum StatusTone {
     Error,
 }
 
-/// 非提权下执行服务写操作时的提示文案。
 const ADMIN_REQUIRED_MSG: &str = "请以管理员身份运行本应用后再操作服务";
 
-/// MySQL 操作台视图。
 pub struct MysqlPanel {
     cfg: MysqlConfig,
     service: MysqlService,
     pub(super) instances: Vec<MysqlInstance>,
-    /// 整表扫描 / 部署进行中（仅用于命令栏与空态提示，不再锁行按钮）。
     pub(super) busy: bool,
-    /// 部署阶段标记（`__deploy__`）。
+    /// `__deploy__` / `online:<version>`
     pub(super) pending: Option<String>,
-    /// 单行进行中的操作（服务 id + 动作）；启动 / 关闭期间承载过渡态，卸载 / 删除期间承载短时行锁。
+    /// (service_id, action)
     pub(super) row_action: Option<(String, InstanceAction)>,
-    /// 已选择的离线 MySQL zip 包。
     picked_zip: Option<PathBuf>,
-    /// 部署端口输入框（落 `app_prefs` 的 `mysql.default_port` 键）。
     port_input: Entity<InputState>,
     _port_events: Subscription,
-    /// 在线版本目录：筛选系列、版本号搜索、已加载版本与 SHA-256 清单。
+
     catalog_family: VersionFamily,
-    version_query: Entity<InputState>,
+    pub(super) version_query: Entity<InputState>,
     _version_query_events: Subscription,
-    versions: Vec<String>,
-    checksums: HashMap<String, String>,
-    catalog_loading: bool,
-    catalog_error: Option<String>,
-    /// 表格状态（DataTable 管理行渲染、选中与滚动）。
+    pub(super) versions: Vec<String>,
+    pub(super) checksums: HashMap<String, String>,
+    pub(super) catalog_loading: bool,
+    pub(super) catalog_loaded: bool,
+    pub(super) catalog_error: Option<String>,
+
+    pub(super) view_mode: ListViewMode,
     table_state: Entity<TableState<MysqlTableDelegate>>,
-    /// 行点击的选中行号，与表格委托共享。
-    table_selection: SharedRowSelection,
-    _table_events: Subscription,
+
     status: String,
     status_tone: StatusTone,
 }
@@ -91,9 +80,8 @@ pub struct MysqlPanel {
 impl MysqlPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let cfg = MysqlConfig::load();
-        let port_input = cx.new(|cx| {
-            InputState::new(window, cx).default_value(cfg.default_port.to_string())
-        });
+        let port_input =
+            cx.new(|cx| InputState::new(window, cx).default_value(cfg.default_port.to_string()));
         let port_events = cx.subscribe_in(
             &port_input,
             window,
@@ -111,37 +99,21 @@ impl MysqlPanel {
             },
         );
 
-        let version_query = cx.new(|cx| InputState::new(window, cx).placeholder("过滤版本号，如 8.0.40"));
+        let version_query =
+            cx.new(|cx| InputState::new(window, cx).placeholder("过滤版本号，如 8.0.40"));
         let version_query_events = cx.subscribe_in(
             &version_query,
             window,
-            |_this, _input, _event: &InputEvent, _window, cx| {
+            |this, _input, _event: &InputEvent, _window, cx| {
+                this.refresh_table(cx);
                 cx.notify();
             },
         );
 
         let panel_entity = cx.entity();
-        let table_selection: SharedRowSelection = row_selection();
         let table_state = cx.new(|cx| {
-            TableState::new(
-                MysqlTableDelegate::new(panel_entity.downgrade(), table_selection.clone()),
-                window,
-                cx,
-            )
-            .row_selectable(true)
+            TableState::new(MysqlTableDelegate::new(panel_entity.downgrade()), window, cx)
         });
-        let table_events = cx.subscribe_in(
-            &table_state,
-            window,
-            |this, _table, event: &TableEvent, _window, cx| {
-                match event {
-                    TableEvent::SelectRow(ix) => this.table_selection.set(Some(*ix)),
-                    TableEvent::ClearSelection => this.table_selection.set(None),
-                    _ => {}
-                }
-                cx.notify();
-            },
-        );
 
         let mut this = Self {
             cfg,
@@ -159,15 +131,14 @@ impl MysqlPanel {
             versions: Vec::new(),
             checksums: HashMap::new(),
             catalog_loading: false,
+            catalog_loaded: false,
             catalog_error: None,
+            view_mode: ListViewMode::default(),
             table_state,
-            table_selection,
-            _table_events: table_events,
             status: "就绪".into(),
             status_tone: StatusTone::Info,
         };
         this.refresh(cx);
-        this.load_catalog(cx);
         this
     }
 
@@ -176,7 +147,97 @@ impl MysqlPanel {
         self.status_tone = tone;
     }
 
-    /// 后台扫描实例记录并查询各版本 WinSW 状态。
+    fn refresh_table(&mut self, cx: &mut Context<Self>) {
+        let _ = self.table_state.update(cx, |table, cx| table.refresh(cx));
+    }
+
+    /// 合并刷新：按当前视图刷新本机实例和/或在线目录。
+    fn refresh_current(&mut self, cx: &mut Context<Self>) {
+        if self.view_mode.includes_installed() {
+            self.refresh(cx);
+        }
+        if self.view_mode.includes_online() {
+            self.load_catalog(cx);
+        }
+        if !self.view_mode.includes_installed() && !self.view_mode.includes_online() {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_view_mode(&mut self, mode: ListViewMode, cx: &mut Context<Self>) {
+        if self.view_mode == mode {
+            return;
+        }
+        self.view_mode = mode;
+        self.refresh_table(cx);
+        if mode.includes_online() && !self.catalog_loaded && !self.catalog_loading {
+            self.load_catalog(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn visible_versions(&self, query: &str) -> Vec<String> {
+        feed::filter_versions(&self.versions, self.catalog_family, query)
+    }
+
+    pub(super) fn version_rows(&self, query: &str) -> Vec<MysqlVersionRow> {
+        let show_installed = self.view_mode.includes_installed();
+        let show_online = self.view_mode.includes_online();
+        let releases = if show_online {
+            self.visible_versions(query)
+        } else {
+            Vec::new()
+        };
+
+        let mut release_index_of_install: HashMap<String, usize> = HashMap::new();
+        if show_online {
+            for inst in &self.instances {
+                if let Some(ix) = releases.iter().position(|v| v == &inst.version) {
+                    release_index_of_install.insert(inst.service_id.clone(), ix);
+                }
+            }
+        }
+
+        let mut rows: Vec<MysqlVersionRow> = Vec::new();
+        if show_online {
+            for version in &releases {
+                rows.push(MysqlVersionRow {
+                    version: version.clone(),
+                    release: Some(version.clone()),
+                    installs: Vec::new(),
+                });
+            }
+        }
+
+        for inst in &self.instances {
+            let release_ix = if show_online {
+                release_index_of_install.get(&inst.service_id).copied()
+            } else {
+                None
+            };
+            if let Some(ix) = release_ix {
+                if let Some(group) = rows.get_mut(ix) {
+                    group.installs.push(inst.clone());
+                    continue;
+                }
+            }
+            if show_installed {
+                if let Some(group) = rows.iter_mut().find(|row| row.version == inst.version) {
+                    group.installs.push(inst.clone());
+                } else {
+                    rows.push(MysqlVersionRow {
+                        version: inst.version.clone(),
+                        release: None,
+                        installs: vec![inst.clone()],
+                    });
+                }
+            }
+        }
+
+        rows.sort_by(|a, b| feed_version_cmp(&b.version, &a.version));
+        rows
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -201,13 +262,8 @@ impl MysqlPanel {
                     }
                 }
                 this.busy = false;
-                this.set_status(
-                    format!("共 {} 个 MySQL 实例", this.instances.len()),
-                    StatusTone::Info,
-                );
-                let _ = this.table_state.update(cx, |table, cx| {
-                    table.refresh(cx);
-                });
+                this.set_status(format!("共 {} 个 MySQL 实例", this.instances.len()), StatusTone::Info);
+                this.refresh_table(cx);
                 cx.notify();
             });
             if updated.is_err() {
@@ -217,7 +273,6 @@ impl MysqlPanel {
         .detach();
     }
 
-    /// 选择离线 MySQL Windows zip 压缩包（文件选择对话框，后台执行）。
     fn pick_zip(&mut self, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
@@ -229,10 +284,7 @@ impl MysqlPanel {
             let _ = this.update(cx, |this, cx| match picked {
                 Some(path) => {
                     this.picked_zip = Some(path.clone());
-                    let name = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or_default();
+                    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
                     this.set_status(format!("已选择离线包：{name}"), StatusTone::Info);
                     cx.notify();
                 }
@@ -245,7 +297,6 @@ impl MysqlPanel {
         .detach();
     }
 
-    /// 部署选中的离线包：解压 → 写 my.ini → 初始化 data → 生成 xml → 安装服务。
     fn deploy(&mut self, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
@@ -264,10 +315,8 @@ impl MysqlPanel {
 
         let port = self.cfg.default_port;
         self.pending = Some("__deploy__".to_string());
-        self.set_status(
-            format!("正在部署 MySQL 实例（端口 {port}）…"),
-            StatusTone::Working,
-        );
+        self.set_status(format!("正在部署 MySQL 实例（端口 {port}）…"), StatusTone::Working);
+        self.refresh_table(cx);
         cx.notify();
 
         let cfg = self.cfg.clone();
@@ -283,7 +332,7 @@ impl MysqlPanel {
                     Ok(instance) => {
                         this.set_status(
                             format!(
-                                "已部署 MySQL {}（{}，端口 {}，root 初始空密码）",
+                                "已部署 MySQL {}（{}，端口 {}，root 初始无密码）",
                                 instance.version, instance.service_id, instance.port
                             ),
                             StatusTone::Success,
@@ -292,6 +341,7 @@ impl MysqlPanel {
                     }
                     Err(err) => {
                         this.set_status(format!("部署失败：{err}"), StatusTone::Error);
+                        this.refresh_table(cx);
                         cx.notify();
                     }
                 }
@@ -303,8 +353,10 @@ impl MysqlPanel {
         .detach();
     }
 
-    /// 后台拉取在线版本目录与可选 SHA-256 清单，不阻塞 UI。
     fn load_catalog(&mut self, cx: &mut Context<Self>) {
+        if self.catalog_loading {
+            return;
+        }
         self.catalog_loading = true;
         self.catalog_error = None;
         cx.notify();
@@ -323,19 +375,15 @@ impl MysqlPanel {
                     Ok((versions, checksums)) => {
                         this.versions = versions;
                         this.checksums = checksums;
-                        this.set_status(
-                            format!("已加载 {} 个 MySQL 在线版本", this.versions.len()),
-                            StatusTone::Info,
-                        );
+                        this.catalog_loaded = true;
+                        this.set_status(format!("已加载 {} 个 MySQL 在线版本", this.versions.len()), StatusTone::Info);
                     }
                     Err(err) => {
                         this.catalog_error = Some(err.clone());
-                        this.set_status(
-                            format!("获取在线版本失败：{err}（仍可选择本地 zip）"),
-                            StatusTone::Warning,
-                        );
+                        this.set_status(format!("获取在线版本失败：{err}，可改用本地 zip。"), StatusTone::Warning);
                     }
                 }
+                this.refresh_table(cx);
                 cx.notify();
             });
             if updated.is_err() {
@@ -347,11 +395,11 @@ impl MysqlPanel {
 
     fn select_family(&mut self, family: VersionFamily, cx: &mut Context<Self>) {
         self.catalog_family = family;
+        self.refresh_table(cx);
         cx.notify();
     }
 
-    /// 在线一键部署：按版本下载 zip（官方 CDN → 镜像 → 归档，带 SHA-256 校验）后走本地部署流程。
-    fn deploy_online(&mut self, version: String, cx: &mut Context<Self>) {
+    pub(super) fn deploy_online(&mut self, version: String, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
@@ -363,15 +411,10 @@ impl MysqlPanel {
         }
 
         let port = self.cfg.default_port;
-        let checksum = self
-            .checksums
-            .get(&feed::archive_name(&version))
-            .cloned();
+        let checksum = self.checksums.get(&feed::archive_name(&version)).cloned();
         self.pending = Some(format!("online:{version}"));
-        self.set_status(
-            format!("正在下载并部署 MySQL {version}（端口 {port}）…"),
-            StatusTone::Working,
-        );
+        self.set_status(format!("正在下载并部署 MySQL {version}（端口 {port}）…"), StatusTone::Working);
+        self.refresh_table(cx);
         cx.notify();
 
         let cfg = self.cfg.clone();
@@ -380,8 +423,7 @@ impl MysqlPanel {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let zip_path =
-                        service.prepare_online_archive(&cfg, &version, checksum.as_deref())?;
+                    let zip_path = service.prepare_online_archive(&cfg, &version, checksum.as_deref())?;
                     service.deploy(&cfg, &zip_path, port)
                 })
                 .await;
@@ -391,7 +433,7 @@ impl MysqlPanel {
                     Ok(instance) => {
                         this.set_status(
                             format!(
-                                "已部署 MySQL {}（{}，端口 {}，root 初始空密码）",
+                                "已部署 MySQL {}（{}，端口 {}，root 初始无密码）",
                                 instance.version, instance.service_id, instance.port
                             ),
                             StatusTone::Success,
@@ -400,6 +442,7 @@ impl MysqlPanel {
                     }
                     Err(err) => {
                         this.set_status(format!("在线部署失败：{err}"), StatusTone::Error);
+                        this.refresh_table(cx);
                         cx.notify();
                     }
                 }
@@ -411,8 +454,12 @@ impl MysqlPanel {
         .detach();
     }
 
+    pub(super) fn run_action_by_id(&mut self, service_id: &str, action: InstanceAction, cx: &mut Context<Self>) {
+        if let Some(idx) = self.instances.iter().position(|i| i.service_id == service_id) {
+            self.run_action(idx, action, cx);
+        }
+    }
 
-    /// 对指定实例执行 WinSW 生命周期命令（start / stop / uninstall）。
     pub(super) fn run_action(&mut self, idx: usize, action: InstanceAction, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
@@ -427,8 +474,6 @@ impl MysqlPanel {
         {
             return;
         }
-        // 安装支持按实例记录重建 xml，卸载支持 SCM 兜底，不要求 xml 路径非空；
-        // 启动 / 关闭仍必须有 xml。
         if instance.xml_path.trim().is_empty()
             && !matches!(action, InstanceAction::Install | InstanceAction::Uninstall)
         {
@@ -451,10 +496,8 @@ impl MysqlPanel {
             _ => instance.status,
         };
         self.apply_row_status(&service_id, initial, String::new());
-        self.set_status(
-            format!("正在 {} {}…", action.label(), service_id),
-            StatusTone::Working,
-        );
+        self.set_status(format!("正在 {} {}…", action.label(), service_id), StatusTone::Working);
+        self.refresh_table(cx);
         cx.notify();
 
         let cfg = self.cfg.clone();
@@ -469,27 +512,16 @@ impl MysqlPanel {
                 cx.background_executor()
                     .spawn(async move {
                         match action {
-                            InstanceAction::Start => {
-                                ActionOutcome::Detached(service.start(&cfg, &xml_path))
-                            }
-                            InstanceAction::Stop => {
-                                ActionOutcome::Detached(service.stop(&cfg, &xml_path))
-                            }
-                            InstanceAction::Install => {
-                                ActionOutcome::Blocked(service.install(&cfg, &target_instance))
-                            }
-                            InstanceAction::Uninstall => {
-                                ActionOutcome::Blocked(service.uninstall(&cfg, &target_instance))
-                            }
-                            InstanceAction::Delete => {
-                                unreachable!("delete goes through delete_instance")
-                            }
+                            InstanceAction::Start => ActionOutcome::Detached(service.start(&cfg, &xml_path)),
+                            InstanceAction::Stop => ActionOutcome::Detached(service.stop(&cfg, &xml_path)),
+                            InstanceAction::Install => ActionOutcome::Blocked(service.install(&cfg, &target_instance)),
+                            InstanceAction::Uninstall => ActionOutcome::Blocked(service.uninstall(&cfg, &target_instance)),
+                            InstanceAction::Delete => unreachable!("delete goes through delete_instance"),
                         }
                     })
                     .await
             };
 
-            // 安装 / 卸载：不轮询，命令成败直接定性，结束后整表刷新。
             if let ActionOutcome::Blocked(output) = outcome {
                 let updated = this.update(cx, |this, cx| {
                     this.row_action = None;
@@ -516,22 +548,13 @@ impl MysqlPanel {
             if !spawned {
                 let updated = this.update(cx, |this, cx| {
                     this.row_action = None;
-                    this.apply_row_status(
-                        &service_id,
-                        ServiceStatus::Unknown,
-                        "命令进程未能启动".to_string(),
-                    );
+                    this.apply_row_status(&service_id, ServiceStatus::Unknown, "命令进程未能启动".to_string());
                     match action {
-                        InstanceAction::Start => {
-                            this.set_status("启动失败：命令进程未能启动", StatusTone::Error)
-                        }
-                        InstanceAction::Stop => {
-                            this.set_status("关闭结果未知：命令进程未能启动", StatusTone::Warning)
-                        }
-                        InstanceAction::Install
-                        | InstanceAction::Uninstall
-                        | InstanceAction::Delete => unreachable!(),
+                        InstanceAction::Start => this.set_status("启动失败：命令进程未能启动", StatusTone::Error),
+                        InstanceAction::Stop => this.set_status("关闭结果未知：命令进程未能启动", StatusTone::Warning),
+                        _ => {}
                     }
+                    this.refresh_table(cx);
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -559,6 +582,7 @@ impl MysqlPanel {
                 let display = display_status_during_action(action, status, elapsed);
                 let updated = this.update(cx, |this, cx| {
                     this.apply_row_status(&service_id, display, detail);
+                    this.refresh_table(cx);
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -584,42 +608,23 @@ impl MysqlPanel {
                 this.apply_row_status(&service_id, final_status, detail);
                 match action {
                     InstanceAction::Start => match final_status {
-                        ServiceStatus::Running => {
-                            this.set_status(format!("启动 {service_id} 完成"), StatusTone::Success)
-                        }
+                        ServiceStatus::Running => this.set_status(format!("启动 {service_id} 完成"), StatusTone::Success),
                         ServiceStatus::Stopped => {
-                            let reason = if !detail_summary.is_empty() {
-                                detail_summary.clone()
-                            } else {
-                                "服务未进入运行状态".to_string()
-                            };
+                            let reason = if !detail_summary.is_empty() { detail_summary.clone() } else { "服务未进入运行状态".to_string() };
                             this.set_status(format!("启动失败：{reason}"), StatusTone::Error)
                         }
                         _ => this.set_status("启动超时，服务可能仍在启动中", StatusTone::Warning),
                     },
                     InstanceAction::Stop => match final_status {
-                        ServiceStatus::Stopped => {
-                            this.set_status(format!("关闭 {service_id} 完成"), StatusTone::Success)
-                        }
-                        ServiceStatus::Running => this.set_status(
-                            format!("关闭未完成，{service_id} 仍在运行"),
-                            StatusTone::Warning,
-                        ),
+                        ServiceStatus::Stopped => this.set_status(format!("关闭 {service_id} 完成"), StatusTone::Success),
+                        ServiceStatus::Running => this.set_status(format!("关闭未完成，{service_id} 仍在运行"), StatusTone::Warning),
                         _ => this.set_status("关闭超时，服务可能仍在停止中", StatusTone::Warning),
                     },
-                    InstanceAction::Install
-                    | InstanceAction::Uninstall
-                    | InstanceAction::Delete => unreachable!(),
+                    _ => {}
                 }
+                this.refresh_table(cx);
                 if needs_settle {
-                    this.spawn_settle_poll(
-                        action,
-                        service_id.clone(),
-                        xml_path.clone(),
-                        cfg.clone(),
-                        service.clone(),
-                        cx,
-                    );
+                    this.spawn_settle_poll(action, service_id.clone(), xml_path.clone(), cfg.clone(), service.clone(), cx);
                 }
                 cx.notify();
             });
@@ -630,8 +635,6 @@ impl MysqlPanel {
         .detach();
     }
 
-    /// 动作预算耗尽后的单行状态校准：只更新对应行的状态标签，
-    /// 不锁按钮、不改状态栏消息；到达目标终态或校准超时即结束。
     fn spawn_settle_poll(
         &mut self,
         action: InstanceAction,
@@ -659,6 +662,7 @@ impl MysqlPanel {
                 let done = is_success_terminal(action, status) || !is_non_terminal(status);
                 let updated = this.update(cx, |this, cx| {
                     this.apply_row_status(&service_id, status, detail);
+                    this.refresh_table(cx);
                     cx.notify();
                 });
                 if updated.is_err() || done {
@@ -669,7 +673,12 @@ impl MysqlPanel {
         .detach();
     }
 
-    /// 删除实例：先尽力卸载服务，再移除本地目录（含 data）与 xml。
+    pub(super) fn open_delete_dialog_by_id(&mut self, service_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(idx) = self.instances.iter().position(|i| i.service_id == service_id) {
+            self.open_delete_dialog(idx, window, cx);
+        }
+    }
+
     pub(super) fn delete_instance(&mut self, idx: usize, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
@@ -677,11 +686,7 @@ impl MysqlPanel {
         let Some(instance) = self.instances.get(idx).cloned() else {
             return;
         };
-        if self
-            .row_action
-            .as_ref()
-            .is_some_and(|(id, _)| id == &instance.service_id)
-        {
+        if self.row_action.as_ref().is_some_and(|(id, _)| id == &instance.service_id) {
             return;
         }
         if !is_elevated() {
@@ -692,6 +697,7 @@ impl MysqlPanel {
         let service_id = instance.service_id.clone();
         self.row_action = Some((service_id.clone(), InstanceAction::Delete));
         self.set_status(format!("正在删除 {}…", service_id), StatusTone::Working);
+        self.refresh_table(cx);
         cx.notify();
 
         let cfg = self.cfg.clone();
@@ -717,27 +723,42 @@ impl MysqlPanel {
         .detach();
     }
 
-    /// 按服务 id 匹配更新单行状态（轮询回写不整表覆盖）；实例已不在列表则忽略。
     fn apply_row_status(&mut self, service_id: &str, status: ServiceStatus, detail: String) {
-        if let Some(inst) = self
-            .instances
-            .iter_mut()
-            .find(|i| i.service_id == service_id)
-        {
+        if let Some(inst) = self.instances.iter_mut().find(|i| i.service_id == service_id) {
             inst.status = status;
             inst.status_detail = detail;
         }
     }
 }
 
-
 fn first_line(text: &str) -> String {
     text.lines().next().unwrap_or_default().trim().to_string()
 }
 
+fn feed_version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    // feed sorts desc by version_sort_key; reproduce simple numeric comparison.
+    let parse = |s: &str| -> Vec<u64> {
+        s.split(|c: char| !c.is_ascii_digit())
+            .filter(|p| !p.is_empty())
+            .filter_map(|p| p.parse::<u64>().ok())
+            .collect()
+    };
+    let aa = parse(a);
+    let bb = parse(b);
+    for (x, y) in aa.iter().zip(bb.iter()) {
+        match x.cmp(y) {
+            std::cmp::Ordering::Equal => continue,
+            other => return other,
+        }
+    }
+    aa.len().cmp(&bb.len())
+}
 
+mod detail;
 mod dialogs;
 mod render;
 
 #[cfg(test)]
 mod tests;
+
+

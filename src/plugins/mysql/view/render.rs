@@ -1,13 +1,18 @@
-//! MySQL 视图渲染：页头、命令栏、在线版本目录、实例表与状态栏。
+use gpui_kit::component::{Sizable, table::DataTable};
+
+use crate::components::design::{
+    EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TopProgress,
+};
+use crate::components::typography::{caption, muted, subtitle, title};
+use crate::components::view_switch::{ListViewMode, list_view_switch};
+use crate::components::{SectionCard, icons};
 
 use super::*;
 
-impl Render for MysqlPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl MysqlPanel {
+    pub(super) fn render_view(&self, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
-            .id("mysql-panel")
             .size_full()
-            .flex_col()
             .overflow_hidden()
             .child(
                 v_flex()
@@ -16,18 +21,16 @@ impl Render for MysqlPanel {
                     .p(px(SPACE_4))
                     .gap(px(SPACE_3))
                     .child(self.render_header(cx))
-                    .child(self.render_command_bar(cx))
                     .child(self.render_config_group(cx))
-                    .child(self.render_catalog(cx))
-                    .child(self.render_instance_pane(cx)),
+                    .child(self.render_list_card(cx)),
             )
             .child(self.render_status_bar(cx))
+            .into_any_element()
     }
-}
 
-impl MysqlPanel {
-    /// 页头：模块标题、说明与刷新入口。
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.pending.is_some();
+        let deploying = self.pending.as_deref() == Some("__deploy__");
         h_flex()
             .items_center()
             .justify_between()
@@ -35,54 +38,44 @@ impl MysqlPanel {
             .child(
                 v_flex()
                     .gap(px(2.))
-                    .child(title("MySQL 服务"))
-                    .child(subtitle("离线 / 在线部署 · WinSW 服务管理 · 多版本共存")),
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap(px(SPACE_2))
+                            .child(icons::icon_mysql().size(px(28.)))
+                            .child(title("MySQL 管理")),
+                    )
+                    .child(subtitle("本地 zip / 在线目录部署 · WinSW 服务管理 · 多版本并存")),
             )
             .child(
-                Button::new("refresh-mysql")
-                    .ghost()
-                    .icon(icons::icon_refresh())
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                h_flex()
+                    .items_center()
+                    .gap(px(SPACE_2))
+                    .child(
+                        Button::new("mysql-pick-zip")
+                            .outline()
+                            .icon(icons::icon_folder())
+                            .label(
+                                self.picked_zip
+                                    .as_ref()
+                                    .and_then(|p| p.file_name().and_then(|n| n.to_str()))
+                                    .unwrap_or("选择 mysql zip 离线包")
+                                    .to_string(),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.pick_zip(cx))),
+                    )
+                    .child(
+                        Button::new("mysql-deploy-local")
+                            .primary()
+                            .label(if deploying { "部署中" } else { "部署本地包" })
+                            .disabled(busy || self.picked_zip.is_none())
+                            .when(deploying, |b| b.child(Spinner::new().xsmall()))
+                            .on_click(cx.listener(|this, _, _, cx| this.deploy(cx))),
+                    ),
             )
             .into_any_element()
     }
 
-    /// 命令栏：选择离线包 + 部署。
-    fn render_command_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let picked_label = self
-            .picked_zip
-            .as_ref()
-            .and_then(|path| {
-                path.file_name()
-                    .and_then(|n| n.to_str())
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| "选择 mysql zip 离线包".to_string());
-
-        h_flex()
-            .gap(px(SPACE_2))
-            .items_center()
-            .child(
-                Button::new("pick-zip")
-                    .outline()
-                    .icon(icons::icon_folder())
-                    .label(picked_label)
-                    .on_click(cx.listener(|this, _, _, cx| this.pick_zip(cx))),
-            )
-            .child(
-                Button::new("deploy-mysql")
-                    .primary()
-                    .label("部署")
-                    .disabled(self.pending.is_some() || self.picked_zip.is_none())
-                    .when(self.pending.as_deref() == Some("__deploy__"), |this| {
-                        this.child(Spinner::new().xsmall())
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.deploy(cx))),
-            )
-            .into_any_element()
-    }
-
-    /// 部署配置区块：端口（多版本共存须互不相同）与初始化说明。
     fn render_config_group(&self, _cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .flex_shrink_0()
@@ -91,28 +84,119 @@ impl MysqlPanel {
                 h_flex()
                     .gap(px(SPACE_2))
                     .items_center()
-                    .child(label("部署端口").w(px(110.)))
+                    .child(label("默认端口").w(px(110.)))
                     .child(div().w(px(120.)).child(Input::new(&self.port_input)))
-                    .child(caption("多版本共存须分配不同端口")),
+                    .child(caption("多版本服务请配置不同端口；在线/本地部署都会使用该端口")),
             )
-            .child(caption(
-                "首次部署自动初始化 data 目录（root 初始空密码），并写入 WinSW 服务",
-            ))
+            .child(caption("首次部署会初始化 data 目录（root 初始无密码）并写入 WinSW 服务配置"))
             .into_any_element()
     }
 
-    /// 在线版本目录：系列筛选 + 版本号过滤 + 一键下载并部署。
-    fn render_catalog(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_list_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mode = self.view_mode;
         let busy = self.pending.is_some();
-        let families = [
-            VersionFamily::V80,
-            VersionFamily::V84,
-            VersionFamily::V9x,
-            VersionFamily::All,
-        ];
-        let chips: Vec<AnyElement> = families
-            .into_iter()
-            .map(|family| {
+        let show_online = mode.includes_online();
+
+        let weak = cx.weak_entity();
+        let online_count = if self.catalog_loaded { Some(self.versions.len()) } else { None };
+        let switch = list_view_switch(
+            "mysql-view-switch",
+            mode,
+            self.instances.len(),
+            online_count,
+            move |next, cx| {
+                if let Some(panel) = weak.upgrade() {
+                    panel.update(cx, |this, cx| this.set_view_mode(next, cx));
+                }
+            },
+        );
+
+        let mut title_row = h_flex().items_center().gap(px(SPACE_3)).child(switch);
+        if show_online {
+            title_row = title_row.child(self.render_family_chips(cx));
+        }
+
+        let trailing = h_flex().items_center().gap(px(SPACE_2)).child(
+            Button::new("mysql-refresh")
+                .ghost()
+                .icon(icons::icon_refresh())
+                .disabled(busy || self.catalog_loading || self.busy)
+                .on_click(cx.listener(|this, _, _, cx| this.refresh_current(cx))),
+        );
+
+        let query = self.version_query.read(cx).value().trim().to_string();
+        let rows = self.version_rows(&query);
+        let initial_loading =
+            show_online && self.catalog_loading && self.versions.is_empty() && rows.is_empty();
+
+        let error_banner = if show_online && self.catalog_error.is_some() && self.versions.is_empty() {
+            let err = self.catalog_error.clone().unwrap_or_default();
+            Some(
+                div()
+                    .px(px(SPACE_3))
+                    .py(px(SPACE_2))
+                    .rounded(px(RADIUS_SM))
+                    .bg(cx.theme().warning.opacity(0.10))
+                    .border_1()
+                    .border_color(cx.theme().warning.opacity(0.25))
+                    .child(muted(format!("{err}，可选择本地 zip 部署。")).color(cx.theme().warning))
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+
+        let content: AnyElement = if initial_loading {
+            div().py(px(SPACE_3)).child(ListSkeleton::new(5)).into_any_element()
+        } else if rows.is_empty() {
+            self.render_empty(mode)
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .relative()
+                .child(DataTable::new(&self.table_state).stripe(true).bordered(true))
+                .when((self.catalog_loading && !self.versions.is_empty()) || self.busy, |this| {
+                    this.child(TopProgress)
+                })
+                .into_any_element()
+        };
+
+        SectionCard::new("mysql-list")
+            .flex_1()
+            .min_h_0()
+            .title(title_row)
+            .trailing(trailing)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(SPACE_2))
+                    .when(show_online, |this| {
+                        this.child(
+                            h_flex()
+                                .gap(px(SPACE_2))
+                                .items_center()
+                                .child(div().w(px(220.)).child(Input::new(&self.version_query)))
+                                .child(caption(format!(
+                                    "匹配 {} 个版本 · Windows x64 zip · 可用 SHA-256 时校验",
+                                    self.visible_versions(&query).len()
+                                ))),
+                        )
+                    })
+                    .when_some(error_banner, |this, banner| this.child(banner))
+                    .child(content),
+            )
+            .into_any_element()
+    }
+
+    fn render_family_chips(&self, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.pending.is_some();
+        let families = [VersionFamily::V80, VersionFamily::V84, VersionFamily::V9x, VersionFamily::All];
+        h_flex()
+            .items_center()
+            .gap(px(SPACE_1))
+            .children(families.into_iter().map(|family| {
                 let active = family == self.catalog_family;
                 Button::new(format!("mysql-family-{:?}", family))
                     .ghost()
@@ -122,161 +206,25 @@ impl MysqlPanel {
                     .disabled(busy || self.catalog_loading)
                     .on_click(cx.listener(move |this, _, _, cx| this.select_family(family, cx)))
                     .into_any_element()
-            })
-            .collect();
-
-        let query = self.version_query.read(cx).value().trim().to_string();
-        let visible = feed::filter_versions(&self.versions, self.catalog_family, &query);
-
-        SectionCard::new("mysql-catalog")
-            .h(px(220.))
-            .title(
-                h_flex()
-                    .items_center()
-                    .gap(px(SPACE_2))
-                    .child(section_title("在线版本"))
-                    .child(h_flex().gap(px(SPACE_1)).children(chips)),
-            )
-            .trailing(
-                Button::new("mysql-refresh-catalog")
-                    .ghost()
-                    .small()
-                    .icon(icons::icon_refresh())
-                    .label("刷新目录")
-                    .disabled(busy || self.catalog_loading)
-                    .on_click(cx.listener(|this, _, _, cx| this.load_catalog(cx))),
-            )
-            .child(
-                h_flex()
-                    .gap(px(SPACE_2))
-                    .items_center()
-                    .child(div().w(px(220.)).child(Input::new(&self.version_query)))
-                    .child(caption(format!(
-                        "匹配 {} 个版本 · Windows x64 zip · 在线下载带 SHA-256 校验（可用时）",
-                        visible.len()
-                    ))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child(
-                        div()
-                            .size_full()
-                            .id("mysql-catalog-list")
-                            .overflow_y_scrollbar()
-                            .children(self.render_catalog_rows(cx, &visible)),
-                    )
-                    // 已有旧数据时不清空列表，只在顶部扫一条细进度条。
-                    .when(self.catalog_loading && !self.versions.is_empty(), |this| {
-                        this.child(TopProgress)
-                    }),
-            )
+            }))
             .into_any_element()
     }
 
-    fn render_catalog_rows(&self, cx: &mut Context<Self>, visible: &[String]) -> Vec<AnyElement> {
-        if self.catalog_loading && self.versions.is_empty() {
-            return vec![div().py(px(SPACE_2)).child(ListSkeleton::new(4)).into_any_element()];
-        }
-        if let Some(err) = &self.catalog_error {
-            return vec![div()
-                .mt(px(SPACE_1))
-                .px(px(SPACE_3))
-                .py(px(SPACE_2))
-                .rounded(px(RADIUS_SM))
-                .bg(cx.theme().warning.opacity(0.10))
-                .border_1()
-                .border_color(cx.theme().warning.opacity(0.25))
-                .child(muted(format!("{err}（仍可选择本地 zip 部署）")).color(cx.theme().warning))
-                .into_any_element()];
-        }
-        if visible.is_empty() {
-            return vec![EmptyState::new("没有匹配的 MySQL 版本")
-                .description("调整筛选条件或版本号关键字后重试")
+    fn render_empty(&self, mode: ListViewMode) -> AnyElement {
+        match mode {
+            ListViewMode::Installed => EmptyState::new("尚未部署 MySQL 实例")
+                .description("可从本地 zip 部署，或切换到“在线”加载官方归档版本。")
                 .compact()
-                .into_any_element()];
+                .into_any_element(),
+            ListViewMode::Online => EmptyState::new("没有可显示的在线版本")
+                .description("尝试刷新目录，或调整系列/版本号过滤。")
+                .compact()
+                .into_any_element(),
+            ListViewMode::All => EmptyState::new("没有可显示的 MySQL 版本")
+                .description("刷新在线目录或部署一个本地 MySQL 实例。")
+                .compact()
+                .into_any_element(),
         }
-
-        let busy = self.pending.is_some();
-        visible
-            .iter()
-            .enumerate()
-            .map(|(idx, version)| {
-                let deploying = self.pending.as_deref() == Some(format!("online:{version}").as_str());
-                let checksum = self.checksums.contains_key(&feed::archive_name(version));
-                let version_for_click = version.clone();
-                h_flex()
-                    .gap(px(SPACE_2))
-                    .px(px(SPACE_2))
-                    .py(px(SPACE_1))
-                    .rounded(px(RADIUS_SM))
-                    .items_center()
-                    .border_b_1()
-                    .border_color(cx.theme().border.opacity(0.6))
-                    .hover(|style| style.bg(cx.theme().list_hover))
-                    .child(label(version.clone()).w(px(140.)))
-                    .child(caption(feed::archive_name(version)).flex_1().truncate())
-                    .when(checksum, |this| {
-                        this.child(
-                            Tag::custom(
-                                cx.theme().success.opacity(0.12),
-                                cx.theme().success,
-                                cx.theme().success,
-                            )
-                            .child("SHA-256"),
-                        )
-                    })
-                    .child(
-                        div().w(px(112.)).child(
-                            Button::new(("mysql-online-deploy", idx))
-                                .outline()
-                                .xsmall()
-                                .label(if deploying { "下载中" } else { "下载并部署" })
-                                .disabled(busy)
-                                .when(deploying, |b| b.child(Spinner::new().xsmall()))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_online_deploy_dialog(
-                                        version_for_click.clone(),
-                                        window,
-                                        cx,
-                                    )
-                                })),
-                        ),
-                    )
-                    .into_any_element()
-            })
-            .collect()
-    }
-
-    /// 实例列表：版本、服务 id、端口、状态、目录与生命周期操作（DataTable）。
-    fn render_instance_pane(&self, _cx: &mut Context<Self>) -> AnyElement {
-        // 首次加载尚无数据时用骨架屏；已有数据时保留旧行，只在顶部扫一条细进度条。
-        if self.busy && self.instances.is_empty() {
-            return v_flex()
-                .flex_1()
-                .min_h_0()
-                .p(px(SPACE_3))
-                .child(ListSkeleton::new(5))
-                .into_any_element();
-        }
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .overflow_hidden()
-            .relative()
-            .gap_0()
-            .child(DataTable::new(&self.table_state).stripe(true).bordered(true))
-            .when(self.instances.is_empty(), |this| {
-                this.child(
-                    EmptyState::new("尚未部署 MySQL 实例")
-                        .description("选择本地 zip 后点击「部署」，或从上方在线版本目录下载并部署")
-                        .compact(),
-                )
-            })
-            .when(self.busy, |this| this.child(TopProgress))
-            .into_any_element()
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -297,25 +245,29 @@ impl MysqlPanel {
                         h_flex()
                             .items_center()
                             .gap(px(SPACE_2))
-                            .when(
-                                self.busy || self.pending.is_some() || self.row_action.is_some(),
-                                |this| this.child(Spinner::new().xsmall()),
-                            )
-                            .child(
-                                div()
-                                    .w(px(6.))
-                                    .h(px(6.))
-                                    .rounded_full()
-                                    .bg(status_color),
-                            )
+                            .when(self.busy || self.pending.is_some() || self.row_action.is_some(), |this| {
+                                this.child(Spinner::new().xsmall())
+                            })
+                            .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(status_color))
                             .child(muted(self.status.clone()).color(status_color)),
                     )
                     .right(
                         h_flex()
                             .gap(px(SPACE_2))
-                            .child(caption(format!("实例 {}", self.instances.len()))),
+                            .child(caption(format!("实例 {}", self.instances.len())))
+                            .child(caption(if self.catalog_loaded {
+                                format!("在线版本 {}", self.versions.len())
+                            } else {
+                                "在线版本 未加载".to_string()
+                            })),
                     ),
             )
             .into_any_element()
+    }
+}
+
+impl Render for MysqlPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_view(cx)
     }
 }
