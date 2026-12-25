@@ -9,7 +9,7 @@ use gpui_kit::component::{ActiveTheme, StyledExt as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, Render, Window, div, px};
 
-use crate::components::design::{SPACE_1, SPACE_3, card_border};
+use crate::components::design::{SPACE_1, SPACE_2, SPACE_3, card_border};
 use crate::plugins::java::jdk::view::JdkPanel;
 use crate::plugins::java::maven::view::MavenPanel;
 
@@ -42,8 +42,8 @@ impl Render for JavaPanel {
                 div()
                     .flex_shrink_0()
                     .px(px(SPACE_3))
-                    .pt(px(SPACE_3))
-                    .pb(px(SPACE_3))
+                    .pt(px(SPACE_2))
+                    .pb(px(SPACE_2))
                     .child(
                         // Segmented / Folder 的选中态只靠 tokens.background 与 tab_bar 的微小亮度差，
                         // 深色下几乎看不出来；Pill 选中态用 primary 实心底色 + 白色文字，

@@ -11,7 +11,7 @@ use crate::components::design::{
 };
 use crate::components::typography::{caption, muted, subtitle, title};
 use crate::components::view_switch::{ListViewMode, list_view_switch};
-use crate::components::{SectionCard, icons};
+use crate::components::{SectionCard, StatisticCard, icons};
 
 use super::*;
 
@@ -25,7 +25,7 @@ impl MavenPanel {
                     .flex_1()
                     .min_h_0()
                     .p(px(SPACE_4))
-                    .gap(px(SPACE_3))
+                    .gap(px(SPACE_2))
                     .child(self.render_header(cx))
                     .child(self.render_list_card(cx)),
             )
@@ -34,67 +34,17 @@ impl MavenPanel {
     }
 
     /// 页头：模块说明、settings.xml 管理与低频离线入口。
-    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let busy = self.pending.is_some();
-        let installing_zip = self
-            .pending
-            .as_deref()
-            .is_some_and(|key| key.starts_with("local-"));
-        let importing = self.pending.as_deref() == Some("__import__");
+    fn render_header(&self, _cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .items_center()
             .justify_between()
-            .gap(px(SPACE_2))
-            .child(
-                v_flex()
-                    .gap(px(2.))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(SPACE_2))
-                            .child(icons::img_maven().size(px(28.)))
-                            .child(title("Maven 管理")),
-                    )
-                    .child(subtitle(
-                        "国内镜像优先 · Apache 官方 .sha512 校验 · 默认 MAVEN_HOME 与 settings.xml 管理",
-                    )),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(SPACE_2))
-                    .child(
-                        Button::new("maven-open-settings-dialog")
-                            .outline()
-                            .icon(icons::icon_settings())
-                            .label("settings.xml")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_settings_dialog(window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("maven-open-zip-dialog")
-                            .outline()
-                            .icon(icons::icon_archive())
-                            .label(if installing_zip { "安装中" } else { "离线安装" })
-                            .disabled(busy)
-                            .when(installing_zip, |button| {
-                                button.child(Spinner::new().xsmall())
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_install_zip_dialog(window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("maven-import-local-btn")
-                            .outline()
-                            .icon(icons::icon_folder())
-                            .label(if importing { "识别中" } else { "引用本机 Maven" })
-                            .disabled(busy)
-                            .when(importing, |button| button.child(Spinner::new().xsmall()))
-                            .on_click(cx.listener(|this, _, _, cx| this.import_local(cx))),
-                    ),
-            )
+            .gap_1()
+            .child(icons::img_maven().size(px(40.)))
+            .child(v_flex().gap_1().child(title("Maven 管理")).child(subtitle(
+                "国内镜像优先 · Apache 官方 .sha512 校验 · 默认 MAVEN_HOME 与 settings.xml 管理",
+            )))
+            .child(div().flex_1())
+            .child(StatisticCard::new("已安装", self.installs.len().to_string()).unit("个"))
             .into_any_element()
     }
 
@@ -105,6 +55,12 @@ impl MavenPanel {
         let show_installed = mode.includes_installed();
         let show_online = mode.includes_online();
 
+        let installing_zip = self
+            .pending
+            .as_deref()
+            .is_some_and(|key| key.starts_with("local-"));
+        let importing = self.pending.as_deref() == Some("__import__");
+
         let weak = cx.weak_entity();
         // 目录未成功加载前不显示「在线 (0)」，避免首屏误导。
         let online_count = if self.catalog_loaded {
@@ -112,38 +68,75 @@ impl MavenPanel {
         } else {
             None
         };
-        let switch = list_view_switch(
-            "maven-view-switch",
-            mode,
-            self.installs.len(),
-            online_count,
-            move |next, cx| {
-                if let Some(panel) = weak.upgrade() {
-                    panel.update(cx, |this, cx| this.set_view_mode(next, cx));
-                }
-            },
-        );
+        let switch = list_view_switch("maven-view-switch", mode, online_count, move |next, cx| {
+            if let Some(panel) = weak.upgrade() {
+                panel.update(cx, |this, cx| this.set_view_mode(next, cx));
+            }
+        });
 
         let mut title_row = h_flex().items_center().gap(px(SPACE_3)).child(switch);
         if show_online {
             title_row = title_row.child(self.render_family_chips(cx));
         }
 
-        let trailing = h_flex().items_center().gap(px(SPACE_2)).child(
-            Button::new("maven-refresh")
-                .ghost()
-                .icon(icons::icon_refresh())
-                .disabled(busy || self.catalog_loading)
-                .on_click(cx.listener(|this, _, _, cx| this.refresh_current(cx))),
-        );
+        let trailing =
+            h_flex()
+                .items_center()
+                .gap(px(SPACE_2))
+                .child(
+                    Button::new("maven-open-zip-dialog")
+                        .outline()
+                        .icon(icons::icon_archive())
+                        .label(if installing_zip {
+                            "安装中"
+                        } else {
+                            "离线安装"
+                        })
+                        .disabled(busy)
+                        .when(installing_zip, |button| {
+                            button.child(Spinner::new().xsmall())
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_install_zip_dialog(window, cx)
+                        })),
+                )
+                .child(
+                    Button::new("maven-import-local-btn")
+                        .outline()
+                        .icon(icons::icon_folder())
+                        .label(if importing {
+                            "识别中"
+                        } else {
+                            "引用本机 Maven"
+                        })
+                        .disabled(busy)
+                        .when(importing, |button| button.child(Spinner::new().xsmall()))
+                        .on_click(cx.listener(|this, _, _, cx| this.import_local(cx))),
+                )
+                .child(
+                    h_flex().items_center().gap(px(SPACE_2)).child(
+                        Button::new("maven-open-settings-dialog")
+                            .outline()
+                            .icon(icons::icon_settings())
+                            // .label("settings.xml")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_settings_dialog(window, cx)
+                            })),
+                    ),
+                )
+                .child(
+                    Button::new("maven-refresh")
+                        .ghost()
+                        .icon(icons::icon_refresh())
+                        .disabled(busy || self.catalog_loading)
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_current(cx))),
+                );
 
         let has_installed = show_installed && !self.installs.is_empty();
         let has_online = show_online && !self.visible_releases().is_empty();
         let has_rows = has_installed || has_online;
-        let initial_loading = show_online
-            && self.catalog_loading
-            && self.releases.is_empty()
-            && !has_installed;
+        let initial_loading =
+            show_online && self.catalog_loading && self.releases.is_empty() && !has_installed;
 
         let error_banner = if show_online
             && self.catalog_error.is_some()
@@ -158,10 +151,7 @@ impl MavenPanel {
                     .bg(cx.theme().warning.opacity(0.10))
                     .border_1()
                     .border_color(cx.theme().warning.opacity(0.25))
-                    .child(
-                        muted(format!("{err}（仍可从本地 zip 安装）"))
-                            .color(cx.theme().warning),
-                    )
+                    .child(muted(format!("{err}（仍可从本地 zip 安装）")).color(cx.theme().warning))
                     .into_any_element(),
             )
         } else {
@@ -225,9 +215,7 @@ impl MavenPanel {
                     .into_any_element()
             })
             .collect();
-        chips.push(
-            caption(format!("{} 个版本", self.visible_releases().len())).into_any_element(),
-        );
+        chips.push(caption(format!("{} 个版本", self.visible_releases().len())).into_any_element());
 
         h_flex()
             .items_center()

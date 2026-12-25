@@ -50,10 +50,10 @@ impl ListViewMode {
 }
 
 /// 渲染三态 SegmentedControl 开关；点击当前已选中的分段时保持原状态。
+/// Render segmented view switch: All / Online / Installed.
 pub fn list_view_switch(
     id: &'static str,
     mode: ListViewMode,
-    installed_count: usize,
     online_count: Option<usize>,
     on_select: impl Fn(ListViewMode, &mut App) + 'static,
 ) -> AnyElement {
@@ -88,7 +88,7 @@ pub fn list_view_switch(
         )
         .child(
             Toggle::new(format!("{id}-installed"))
-                .label(format!("已安装 ({installed_count})"))
+                .label("已安装")
                 .checked(active == 2),
         )
         .into_any_element()

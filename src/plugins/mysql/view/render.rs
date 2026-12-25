@@ -102,7 +102,6 @@ impl MysqlPanel {
         let switch = list_view_switch(
             "mysql-view-switch",
             mode,
-            self.instances.len(),
             online_count,
             move |next, cx| {
                 if let Some(panel) = weak.upgrade() {

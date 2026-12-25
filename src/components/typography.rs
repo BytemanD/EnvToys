@@ -4,10 +4,10 @@
 //! 需要覆盖颜色、截断、等宽数字或宽度时，可继续链式调用 `Styled` 方法。
 
 use gpui_kit::{
-    AnyElement, App, FontWeight, Hsla, IntoElement, ParentElement, RenderOnce, SharedString,
-    Styled, StyleRefinement, Window, div, px,
+    AnyElement, App, Font, FontWeight, Hsla, IntoElement, ParentElement, Pixels, RenderOnce,
+    SharedString, Styled, StyleRefinement, Window, div, px,
 };
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _};
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex};
 
 use crate::components::design::{TEXT_BASE, TEXT_LG, TEXT_MD, TEXT_SM, TEXT_XS, tabular_nums};
 
@@ -43,11 +43,12 @@ impl TextRole {
             Self::Title => (TEXT_LG, FontWeight::MEDIUM, theme.foreground),
             Self::Subtitle => (TEXT_SM, FontWeight::NORMAL, theme.muted_foreground),
             Self::Section => (TEXT_BASE, FontWeight::MEDIUM, theme.foreground),
-            Self::Label => (TEXT_SM, FontWeight::MEDIUM, theme.foreground),
+            Self::Label => (TEXT_SM, FontWeight::NORMAL, theme.foreground),
             Self::Body => (TEXT_BASE, FontWeight::NORMAL, theme.foreground),
             Self::Muted => (TEXT_SM, FontWeight::NORMAL, theme.muted_foreground),
             Self::Caption => (TEXT_XS, FontWeight::NORMAL, theme.muted_foreground),
-            Self::H1 => (28., FontWeight::BOLD, theme.foreground),
+
+            Self::H1 => (28., FontWeight::NORMAL, theme.foreground),
             Self::H2 => (22., FontWeight::BOLD, theme.foreground),
             Self::H3 => (TEXT_LG, FontWeight::BOLD, theme.foreground),
             Self::H4 => (TEXT_MD, FontWeight::BOLD, theme.foreground),
@@ -186,4 +187,76 @@ pub fn h3(content: impl Into<SharedString>) -> Typography {
 /// 四级大标题。
 pub fn h4(content: impl Into<SharedString>) -> Typography {
     Typography::new(TextRole::H4, content)
+}
+
+/// 一行内混排多种字号 / 字重文本，保证所有片段的字形基线（视觉底部）对齐。
+///
+/// GPUI 0.3 的 `StyledText` 只能在同一行内改变颜色/字重/字体族，不能按片段设置字号；
+/// 而 taffy 布局不上报文字基线（`items_baseline()` 会退化为顶部对齐）。
+/// 因此这里把每个片段作为 `h_flex` 子项，按真实字体度量反推 `line_height`：
+/// 统一「基线到底边」距离 `G = max(descent_i)`，令
+/// `line_height_i = 2 * G + ascent_i - descent_i`，配合 `items_end()` 即可像素级对齐基线。
+#[derive(IntoElement)]
+pub struct InlineTextRow {
+    segments: Vec<(TextRole, SharedString)>,
+    gap: Pixels,
+}
+
+impl Default for InlineTextRow {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl InlineTextRow {
+    pub fn new() -> Self {
+        Self {
+            segments: Vec::new(),
+            gap: px(0.),
+        }
+    }
+
+    pub fn segment(mut self, role: TextRole, content: impl Into<SharedString>) -> Self {
+        self.segments.push((role, content.into()));
+        self
+    }
+
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.gap = px(gap);
+        self
+    }
+}
+
+impl RenderOnce for InlineTextRow {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let text_system = cx.text_system();
+        let metrics: Vec<(TextRole, SharedString, f32, f32)> = self
+            .segments
+            .into_iter()
+            .map(|(role, content)| {
+                let (size, weight, _) = role.resolve(cx);
+                let font = Font {
+                    weight,
+                    ..Font::default()
+                };
+                let font_id = text_system.resolve_font(&font);
+                let ascent = text_system.ascent(font_id, px(size)).as_f32();
+                let descent = text_system.descent(font_id, px(size)).as_f32();
+                (role, content, ascent, descent)
+            })
+            .collect();
+
+        let common_bottom_gap = metrics
+            .iter()
+            .map(|(_, _, _, descent)| *descent)
+            .fold(0.0_f32, f32::max);
+
+        h_flex()
+            .items_end()
+            .gap(self.gap)
+            .children(metrics.into_iter().map(|(role, content, ascent, descent)| {
+                let line_height = px(2.0 * common_bottom_gap + ascent - descent);
+                text(role, content).line_height(line_height).into_any_element()
+            }))
+    }
 }
