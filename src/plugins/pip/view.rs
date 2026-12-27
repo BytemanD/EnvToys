@@ -6,6 +6,7 @@
 //! 性能约束（硬约束）：所有子进程操作都在后台执行器里跑，UI 线程不阻塞；
 //! 已安装列表先回包渲染，最新版本核对作为后台第二阶段补全，界面始终可响应。
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 
 use gpui_kit::component::WindowExt as _;
@@ -19,15 +20,14 @@ use gpui_kit::component::{
     menu::{DropdownMenu, PopupMenuItem},
     scroll::ScrollableElement,
     spinner::Spinner,
-    status_bar::StatusBar,
     table::{DataTable, TableEvent, TableState},
     v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, FocusHandle, SharedString, Subscription, Window, div, px};
 
-use crate::components::design::{SharedRowSelection, row_selection};
-use crate::components::typography::{caption, label, muted, subtitle, title};
+use crate::components::design::{SharedRowSelection, StatusTone, row_selection};
+use crate::components::typography::{caption, label, subtitle, title};
 use crate::components::icons;
 use crate::plugins::pip::cache_service::UvCacheService;
 use crate::plugins::pip::config_service::{UV_MIRRORS, UvConfigService, UvIndexConfig};
@@ -38,15 +38,6 @@ use crate::plugins::pip::package_service::{EnvInspect, PipPackageService};
 use crate::plugins::pip::table::{PackageTableDelegate, same_path};
 
 /// 状态栏消息的语气，决定文字颜色。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum StatusTone {
-    #[default]
-    Info,
-    Working,
-    Success,
-    Error,
-}
-
 /// 缓存清理动作：清空全部 / 只清过期条目。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CacheAction {
@@ -99,6 +90,8 @@ pub struct PipPanel {
     info: Option<EnvInspect>,
     info_uv: String,
     info_error: Option<String>,
+    /// 过滤后的包索引缓存：键为当前搜索词，由 `refresh_table` 失效。
+    indices_cache: RefCell<Option<(String, Vec<usize>)>>,
     /// 包列表表格状态（DataTable 管理行渲染、选中与滚动）。
     table_state: Entity<TableState<PackageTableDelegate>>,
     /// 行点击的选中行号（可见列表下标），与表格委托共享。
@@ -129,9 +122,8 @@ impl PipPanel {
         let query_events =
             cx.subscribe_in(&query_input, window, |this, _input, event, _window, cx| {
                 if let InputEvent::Change = event {
-                    this.selected_package = None;
-                    this.table_selection.set(None);
-                    let _ = this.table_state.update(cx, |table, cx| table.refresh(cx));
+                    this.clear_package_selection();
+                    this.refresh_table(cx);
                     cx.notify();
                 }
             });
@@ -155,11 +147,11 @@ impl PipPanel {
                     TableEvent::SelectRow(ix) => {
                         this.table_selection.set(Some(*ix));
                         // 行号来自过滤后的可见列表，需要映射回真实包索引。
-                        this.selected_package = this.filtered_package_indices(cx).get(*ix).copied();
+                        let pkg_ix = this.cached_filtered_indices(cx).get(*ix).copied();
+                        this.selected_package = pkg_ix;
                     }
                     TableEvent::ClearSelection => {
-                        this.table_selection.set(None);
-                        this.selected_package = None;
+                        this.clear_package_selection();
                     }
                     _ => {}
                 }
@@ -198,6 +190,7 @@ impl PipPanel {
             info: None,
             info_uv: String::new(),
             info_error: None,
+            indices_cache: RefCell::new(None),
             table_state,
             table_selection,
             _table_events: table_events,
@@ -220,15 +213,42 @@ impl PipPanel {
         self.query_input.read(cx).value().trim().to_lowercase()
     }
 
-    /// 按搜索关键字过滤后的包索引列表，供表格代理映射可见行。
-    pub(super) fn filtered_package_indices(&self, cx: &App) -> Vec<usize> {
+    /// 过滤后的包索引：缓存未就绪或搜索词变化时按需计算一次。
+    pub(super) fn cached_filtered_indices(&self, cx: &App) -> std::cell::Ref<'_, [usize]> {
         let query = self.package_query(cx);
-        self.packages
-            .iter()
-            .enumerate()
-            .filter(|(_, pkg)| query.is_empty() || pkg.name.to_lowercase().contains(&query))
-            .map(|(idx, _)| idx)
-            .collect()
+        if self
+            .indices_cache
+            .borrow()
+            .as_ref()
+            .is_none_or(|(cached_query, _)| cached_query != &query)
+        {
+            let indices = self
+                .packages
+                .iter()
+                .enumerate()
+                .filter(|(_, pkg)| query.is_empty() || pkg.name.to_lowercase().contains(&query))
+                .map(|(idx, _)| idx)
+                .collect();
+            *self.indices_cache.borrow_mut() = Some((query, indices));
+        }
+        std::cell::Ref::map(self.indices_cache.borrow(), |cached| {
+            cached
+                .as_ref()
+                .map(|(_, indices)| indices.as_slice())
+                .unwrap_or(&[])
+        })
+    }
+
+    /// 失效可见行缓存并刷新表格。包列表或搜索词变更时调用。
+    fn refresh_table(&mut self, cx: &mut Context<Self>) {
+        self.indices_cache.take();
+        let _ = self.table_state.update(cx, |table, cx| table.refresh(cx));
+    }
+
+    /// 清空行选中态：同时清除面板选中的包与表格高亮行。
+    fn clear_package_selection(&mut self) {
+        self.selected_package = None;
+        self.table_selection.set(None);
     }
 
     fn set_status(&mut self, text: impl Into<String>, tone: StatusTone) {
@@ -272,7 +292,8 @@ impl PipPanel {
                     None => (!this.envs.is_empty()).then_some(0),
                 };
                 this.packages.clear();
-                this.selected_package = None;
+                this.clear_package_selection();
+                this.refresh_table(cx);
                 this.busy = false;
 
                 if this.selected_env.is_some() {
@@ -336,7 +357,8 @@ impl PipPanel {
                             .map(|env| env.name.clone())
                             .unwrap_or_default();
                         this.packages.clear();
-                        this.selected_package = None;
+                        this.clear_package_selection();
+                        this.refresh_table(cx);
                         this.set_status(format!("已导入环境：{name}"), StatusTone::Info);
                         this.load_packages(cx);
                     }
@@ -378,7 +400,8 @@ impl PipPanel {
                     this.envs.len().checked_sub(1)
                 };
                 this.packages.clear();
-                this.selected_package = None;
+                this.clear_package_selection();
+                this.refresh_table(cx);
                 this.busy = false;
                 this.set_status(format!("已移除环境：{}", env.name), StatusTone::Info);
                 if this.selected_env.is_some() {
@@ -398,7 +421,8 @@ impl PipPanel {
         }
         self.selected_env = Some(idx);
         self.packages.clear();
-        self.selected_package = None;
+        self.clear_package_selection();
+        self.refresh_table(cx);
         cx.notify();
         self.load_packages(cx);
     }
@@ -444,7 +468,7 @@ impl PipPanel {
                 match installed {
                     Ok(rows) => {
                         this.packages = rows;
-                        this.selected_package = None;
+                        this.clear_package_selection();
                         this.set_status(
                             format!("已安装 {} 个包，正在核对最新版本…", this.packages.len()),
                             StatusTone::Working,
@@ -453,14 +477,12 @@ impl PipPanel {
                     }
                     Err(err) => {
                         this.packages.clear();
-                        this.selected_package = None;
+                        this.clear_package_selection();
                         this.set_status(format!("读取已安装包失败：{err}"), StatusTone::Error);
                     }
                 }
                 this.busy = false;
-                let _ = this.table_state.update(cx, |table, cx| {
-                    table.refresh(cx);
-                });
+                this.refresh_table(cx);
                 cx.notify();
                 if this.reload_pending {
                     this.reload_pending = false;
@@ -511,9 +533,7 @@ impl PipPanel {
                         );
                     }
                 }
-                let _ = this.table_state.update(cx, |table, cx| {
-                    table.refresh(cx);
-                });
+                this.refresh_table(cx);
                 cx.notify();
             });
         })
@@ -675,14 +695,6 @@ impl PipPanel {
         })
         .detach();
     }
-
-    // fn select_package(&mut self, idx: usize, cx: &mut Context<Self>) {
-    //     if idx >= self.packages.len() {
-    //         return;
-    //     }
-    //     self.selected_package = Some(idx);
-    //     cx.notify();
-    // }
 
     /// 后台保存 uv 源配置：文件读写在后台执行，结果回到 UI 线程写状态。
     fn apply_uv_config(&mut self, config: UvIndexConfig, cx: &mut Context<Self>) {

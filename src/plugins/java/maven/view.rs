@@ -3,6 +3,7 @@
 //!
 //! 下载、解压、子进程与数据库操作都在后台执行器里跑，UI 线程不阻塞。
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 
 use gpui_kit::component::{
@@ -11,14 +12,13 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
     spinner::Spinner,
-    status_bar::StatusBar,
     table::TableState,
     v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Window, div, px};
 
-use crate::components::design::{SPACE_2, SPACE_3};
+use crate::components::design::{SPACE_2, SPACE_3, StatusTone, panel_status_bar};
 use crate::components::typography::{caption, label, muted};
 use crate::components::view_switch::ListViewMode;
 use crate::components::icons;
@@ -29,16 +29,6 @@ use crate::plugins::java::maven::models::{
 };
 use crate::plugins::java::maven::service::MavenService;
 use crate::plugins::java::maven::table::{MavenTableDelegate, MavenVersionRow};
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum StatusTone {
-    #[default]
-    Info,
-    Working,
-    Success,
-    Warning,
-    Error,
-}
 
 /// Maven 操作台视图。
 pub struct MavenPanel {
@@ -54,6 +44,8 @@ pub struct MavenPanel {
     /// 三态列表视图：默认仅显示已安装，在线目录按需懒加载。
     view_mode: ListViewMode,
     table_state: Entity<TableState<MavenTableDelegate>>,
+    /// 合并后的可见行缓存：由 `refresh_table` 失效，按行/列渲染时只读缓存。
+    rows_cache: RefCell<Option<Vec<MavenVersionRow>>>,
     /// 正在安装的发行 id 或 `__import__`。
     pub(super) pending: Option<String>,
     /// 本地 zip 的可选 SHA-512 输入框。
@@ -98,6 +90,7 @@ impl MavenPanel {
             catalog_loaded: false,
             view_mode: ListViewMode::default(),
             table_state,
+            rows_cache: RefCell::new(None),
             pending: None,
             sha_input,
             picked_zip: None,
@@ -119,11 +112,21 @@ impl MavenPanel {
             .collect()
     }
 
+    /// 合并后的可见行：缓存未就绪时按需计算一次，表格代理按行/列查询不会重复归并。
+    pub(super) fn cached_version_rows(&self) -> std::cell::Ref<'_, [MavenVersionRow]> {
+        if self.rows_cache.borrow().is_none() {
+            *self.rows_cache.borrow_mut() = Some(self.build_version_rows());
+        }
+        std::cell::Ref::map(self.rows_cache.borrow(), |rows| {
+            rows.as_deref().unwrap_or(&[])
+        })
+    }
+
     /// 按当前视图模式生成合并后的版本行：同一版本的在线条目与本机副本合为一行。
     ///
     /// 与 JDK 一致，不再区分「在线组 / 已安装组」；安装副本无论当前模式都挂到
     /// 对应在线行，这样「在线」视图也能显示已安装状态并阻止重复安装。
-    pub(super) fn version_rows(&self) -> Vec<MavenVersionRow> {
+    fn build_version_rows(&self) -> Vec<MavenVersionRow> {
         let show_installed = self.view_mode.includes_installed();
         let show_online = self.view_mode.includes_online();
         let releases = self.visible_releases();
@@ -213,7 +216,8 @@ impl MavenPanel {
         rows
     }
 
-    fn refresh_table(&self, cx: &mut Context<Self>) {
+    fn refresh_table(&mut self, cx: &mut Context<Self>) {
+        self.rows_cache.take();
         let _ = self.table_state.update(cx, |table, cx| table.refresh(cx));
     }
 

@@ -3,7 +3,7 @@
 //! 侧边导航、设置页、按钮与状态列统一调用这里的 `icon_*` 函数，不再在业务文件里
 //! 直接引用 `IconName` 或 `simpleicons_rs`，方便统一调整图标风格、配色与尺寸。
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use gpui_kit::App;
 use gpui_kit::assets::IconName;
@@ -128,16 +128,20 @@ pub fn icon_maven() -> Icon {
 
 // 使用 img 可以完整显示 SVG 原色
 
-fn load_svg_img(bytes: &[u8]) -> Img {
-    let image = Arc::new(Image::from_bytes(ImageFormat::Svg, bytes.to_vec()));
-    img(image)
-        // .when_some(size, |el, s| el.size(s))
-        .object_fit(ObjectFit::Contain)
+static OPENJDK_IMG: OnceLock<Arc<Image>> = OnceLock::new();
+static MAVEN_IMG: OnceLock<Arc<Image>> = OnceLock::new();
+
+/// 复用解析后的 SVG 图像，避免每次渲染重新解析同一份静态字节。
+fn load_svg_img(bytes: &'static [u8], cache: &'static OnceLock<Arc<Image>>) -> Img {
+    let image = cache
+        .get_or_init(|| Arc::new(Image::from_bytes(ImageFormat::Svg, bytes.to_vec())))
+        .clone();
+    img(image).object_fit(ObjectFit::Contain)
 }
 
 pub fn img_openjdk() -> Img {
-    load_svg_img(BRAND_OPENJDK).size(px(20.))
+    load_svg_img(BRAND_OPENJDK, &OPENJDK_IMG).size(px(20.))
 }
 pub fn img_maven() -> Img {
-    load_svg_img(BRAND_APACHE_MAVEN).size(px(20.))
+    load_svg_img(BRAND_APACHE_MAVEN, &MAVEN_IMG).size(px(20.))
 }

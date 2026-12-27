@@ -4,8 +4,11 @@
 //! 避免阻塞 UI 线程。旧版 `pip-envs.json` / `ui-modules.json` 仅在首次打开数据库时
 //! 做一次性兼容迁移，之后以 SQLite 为准。
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use rusqlite::{Connection, params};
 
@@ -27,8 +30,25 @@ impl AppDatabase {
             let _ = fs::create_dir_all(parent);
         }
         let conn = Connection::open(&path)?;
-        init_schema(&conn)?;
-        migrate_legacy_json(&conn, &path)?;
+        // 同一文件仅在本进程首次打开时做建表与旧 JSON 迁移；
+        // 以文件创建时间识别「删除后重建」的情况，避免漏初始化。
+        if let Some(created) = file_created(&path) {
+            let already = initialized_paths()
+                .lock()
+                .ok()
+                .and_then(|paths| paths.get(&path).copied())
+                == Some(created);
+            if !already {
+                init_schema(&conn)?;
+                migrate_legacy_json(&conn, &path)?;
+                if let Ok(mut paths) = initialized_paths().lock() {
+                    paths.insert(path.clone(), created);
+                }
+            }
+        } else {
+            init_schema(&conn)?;
+            migrate_legacy_json(&conn, &path)?;
+        }
         Ok(Self { path })
     }
 
@@ -148,6 +168,17 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
         );
         "#,
     )
+}
+
+/// 本进程已执行过建表与迁移的数据库文件（键为文件路径，值为文件创建时间）。
+fn initialized_paths() -> &'static Mutex<HashMap<PathBuf, SystemTime>> {
+    static INITIALIZED: OnceLock<Mutex<HashMap<PathBuf, SystemTime>>> = OnceLock::new();
+    INITIALIZED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 仅用于识别同一文件是否被删除后重建；不支持创建时间的文件系统返回 `None`。
+fn file_created(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).ok().and_then(|meta| meta.created().ok())
 }
 
 /// 把旧版 JSON 文件中的数据一次性导入 SQLite；表已有数据时跳过。

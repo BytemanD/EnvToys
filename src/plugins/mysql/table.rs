@@ -396,9 +396,9 @@ impl TableDelegate for MysqlTableDelegate {
         let Some(panel) = self.panel.upgrade() else {
             return 0;
         };
-        panel.read_with(cx, |panel, cx| {
-            let query = panel.version_query.read(cx).value().trim().to_string();
-            panel.version_rows(&query).len()
+        panel.read_with(cx, |panel, app| {
+            let query = panel.version_query.read(app).value().trim().to_string();
+            panel.cached_version_rows(&query).len()
         })
     }
 
@@ -436,7 +436,7 @@ impl TableDelegate for MysqlTableDelegate {
         };
         let Some(row) = panel_entity.read_with(cx, |panel, app| {
             let query = panel.version_query.read(app).value().trim().to_string();
-            panel.version_rows(&query).get(row_ix).cloned()
+            panel.cached_version_rows(&query).get(row_ix).cloned()
         }) else {
             return div().into_any_element();
         };

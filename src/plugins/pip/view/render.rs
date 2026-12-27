@@ -3,7 +3,7 @@
 use gpui_kit::component::Sizable;
 
 use crate::components::design::{
-    EmptyState, ListSkeleton, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TopProgress,
+    EmptyState, ListSkeleton, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TopProgress, panel_status_bar,
 };
 
 use super::*;
@@ -213,7 +213,7 @@ impl PipPanel {
     fn render_package_table(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.package_query(cx);
         let filtered_empty =
-            !query.is_empty() && self.filtered_package_indices(cx).is_empty();
+            !query.is_empty() && self.cached_filtered_indices(cx).is_empty();
         let mut pane = v_flex()
             .flex_1()
             .min_h_0()
@@ -251,38 +251,15 @@ impl PipPanel {
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let status_color = match self.status_tone {
-            StatusTone::Error => cx.theme().danger,
-            StatusTone::Success => cx.theme().success,
-            StatusTone::Working => cx.theme().accent,
-            StatusTone::Info => cx.theme().muted_foreground,
-        };
-        div().h(px(30.)).flex_shrink_0().child(
-            StatusBar::new()
-                .size_full()
-                .left(
-                    h_flex()
-                        .items_center()
-                        .gap(px(SPACE_2))
-                        .when(
-                            self.upgrading.is_some() || self.installing.is_some(),
-                            |this| this.child(Spinner::new().xsmall()),
-                        )
-                        .child(
-                            div()
-                                .w(px(6.))
-                                .h(px(6.))
-                                .rounded_full()
-                                .bg(status_color),
-                        )
-                        .child(muted(self.status.clone()).color(status_color)),
-                )
-                .right(
-                    h_flex()
-                        .gap(px(SPACE_2))
-                        .child(caption(format!("环境 {}", self.envs.len())))
-                        .child(caption(format!("包 {}", self.packages.len()))),
-                ),
+        panel_status_bar(
+            self.status.clone(),
+            self.status_tone,
+            self.upgrading.is_some() || self.installing.is_some(),
+            h_flex()
+                .gap(px(SPACE_2))
+                .child(caption(format!("环境 {}", self.envs.len())))
+                .child(caption(format!("包 {}", self.packages.len()))),
+            cx,
         )
     }
 }

@@ -277,6 +277,17 @@ impl PipPackageService {
         }
     }
 
+    fn http_agent() -> &'static ureq::Agent {
+        static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+        AGENT.get_or_init(|| {
+            ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(10))
+                .timeout_read(Duration::from_secs(15))
+                .timeout_write(Duration::from_secs(15))
+                .build()
+        })
+    }
+
     /// Fetch package metadata and available release versions from PyPI.
     pub fn search_pypi_package(&self, name: &str) -> Result<PyPiPackageInfo, String> {
         let pkg = name.trim();
@@ -285,11 +296,7 @@ impl PipPackageService {
         }
 
         let url = format!("https://pypi.org/pypi/{pkg}/json");
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(10))
-            .timeout_read(Duration::from_secs(15))
-            .timeout_write(Duration::from_secs(15))
-            .build();
+        let agent = Self::http_agent();
         let response = match agent
             .get(&url)
             .set("Accept", "application/json")
@@ -334,11 +341,7 @@ impl PipPackageService {
         };
         let url = simple_url(base, pkg);
 
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(10))
-            .timeout_read(Duration::from_secs(15))
-            .timeout_write(Duration::from_secs(15))
-            .build();
+        let agent = Self::http_agent();
         let response = match agent.get(&url).set("Accept", "text/html").call() {
             Ok(response) => response,
             Err(ureq::Error::Status(status, _)) => {

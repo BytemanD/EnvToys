@@ -3,9 +3,10 @@
 //!
 //! 下载、解压、子进程与文件选择都在后台执行器里跑，UI 线程不阻塞。
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{
@@ -15,38 +16,30 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     spinner::Spinner,
-    status_bar::StatusBar,
     table::TableState,
     v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Subscription, Window, div, px};
 
-use crate::components::design::SPACE_2;
+use crate::components::design::{SPACE_2, StatusTone};
 use crate::components::typography::label;
 use crate::components::view_switch::ListViewMode;
+use crate::core::debounce::{DebouncedSave, DebouncedSaveHost, schedule_debounced_save};
 use crate::core::elevation::is_elevated;
 use crate::core::winsw::{
     POLL_INTERVAL, POLL_TIMEOUT, SETTLE_TIMEOUT, display_status_during_action, is_non_terminal,
     is_success_terminal, should_continue_polling,
 };
-use crate::plugins::mysql::config_service::{DEFAULT_PORT, MysqlConfig};
+use crate::plugins::mysql::config_service::MysqlConfig;
 use crate::plugins::mysql::feed::{self, VersionFamily};
 use crate::plugins::mysql::models::{ActionOutcome, InstanceAction, MysqlInstance, ServiceStatus};
 use crate::plugins::mysql::service::MysqlService;
 use crate::plugins::mysql::table::{MysqlTableDelegate, MysqlVersionRow};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum StatusTone {
-    #[default]
-    Info,
-    Working,
-    Success,
-    Warning,
-    Error,
-}
-
 const ADMIN_REQUIRED_MSG: &str = "请以管理员身份运行本应用后再操作服务";
+/// 端口输入框编辑后的落盘防抖时长。
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 
 pub struct MysqlPanel {
     cfg: MysqlConfig,
@@ -72,9 +65,18 @@ pub struct MysqlPanel {
 
     pub(super) view_mode: ListViewMode,
     table_state: Entity<TableState<MysqlTableDelegate>>,
+    /// 合并后的可见行缓存：键为当前版本过滤词，由 `refresh_table` 失效。
+    rows_cache: RefCell<Option<(String, Vec<MysqlVersionRow>)>>,
 
     status: String,
     status_tone: StatusTone,
+    debounced_save: DebouncedSave,
+}
+
+impl DebouncedSaveHost for MysqlPanel {
+    fn debounced_save(&self) -> &DebouncedSave {
+        &self.debounced_save
+    }
 }
 
 impl MysqlPanel {
@@ -85,16 +87,30 @@ impl MysqlPanel {
         let port_events = cx.subscribe_in(
             &port_input,
             window,
-            |this, input, _event: &InputEvent, _window, cx| {
-                this.cfg.default_port = input
+            |this, input, event: &InputEvent, _window, cx| {
+                let flush = matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. });
+                if !flush && !matches!(event, InputEvent::Change) {
+                    return;
+                }
+                // 仅接受合法端口，不把输入中的中间态覆盖成默认值；防抖后落盘。
+                let Some(port) = input
                     .read(cx)
                     .value()
                     .trim()
                     .parse::<u16>()
                     .ok()
                     .filter(|p| *p > 0)
-                    .unwrap_or(DEFAULT_PORT);
-                this.cfg.save();
+                else {
+                    return;
+                };
+                this.cfg.default_port = port;
+                schedule_debounced_save(
+                    &mut this.debounced_save,
+                    cx,
+                    if flush { Duration::ZERO } else { SAVE_DEBOUNCE },
+                    |this| this.cfg.clone(),
+                    |cfg| cfg.save(),
+                );
                 cx.notify();
             },
         );
@@ -104,9 +120,11 @@ impl MysqlPanel {
         let version_query_events = cx.subscribe_in(
             &version_query,
             window,
-            |this, _input, _event: &InputEvent, _window, cx| {
-                this.refresh_table(cx);
-                cx.notify();
+            |this, _input, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.refresh_table(cx);
+                    cx.notify();
+                }
             },
         );
 
@@ -135,8 +153,10 @@ impl MysqlPanel {
             catalog_error: None,
             view_mode: ListViewMode::default(),
             table_state,
+            rows_cache: RefCell::new(None),
             status: "就绪".into(),
             status_tone: StatusTone::Info,
+            debounced_save: DebouncedSave::default(),
         };
         this.refresh(cx);
         this
@@ -148,6 +168,7 @@ impl MysqlPanel {
     }
 
     fn refresh_table(&mut self, cx: &mut Context<Self>) {
+        self.rows_cache.take();
         let _ = self.table_state.update(cx, |table, cx| table.refresh(cx));
     }
 
@@ -180,7 +201,29 @@ impl MysqlPanel {
         feed::filter_versions(&self.versions, self.catalog_family, query)
     }
 
-    pub(super) fn version_rows(&self, query: &str) -> Vec<MysqlVersionRow> {
+    /// 合并后的可见行：缓存未就绪或过滤词变化时按需计算一次。
+    pub(super) fn cached_version_rows(&self, query: &str) -> std::cell::Ref<'_, [MysqlVersionRow]> {
+        let stale = !self
+            .rows_cache
+            .borrow()
+            .as_ref()
+            .is_some_and(|(cached_query, _)| cached_query == query);
+        if stale {
+            *self.rows_cache.borrow_mut() = Some((query.to_string(), self.build_version_rows(query)));
+        }
+        std::cell::Ref::map(self.rows_cache.borrow(), |cached| {
+            cached
+                .as_ref()
+                .map(|(_, rows)| rows.as_slice())
+                .unwrap_or(&[])
+        })
+    }
+
+    fn version_rows(&self, query: &str) -> Vec<MysqlVersionRow> {
+        self.cached_version_rows(query).to_vec()
+    }
+
+    fn build_version_rows(&self, query: &str) -> Vec<MysqlVersionRow> {
         let show_installed = self.view_mode.includes_installed();
         let show_online = self.view_mode.includes_online();
         let releases = if show_online {

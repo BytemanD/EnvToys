@@ -42,7 +42,7 @@ impl TableDelegate for PackageTableDelegate {
         let Some(panel_entity) = self.panel.upgrade() else {
             return 0;
         };
-        panel_entity.read_with(cx, |panel, app| panel.filtered_package_indices(app).len())
+        panel_entity.read_with(cx, |panel, app| panel.cached_filtered_indices(app).len())
     }
 
     fn column(&self, col_ix: usize, _cx: &App) -> Column {
@@ -81,7 +81,7 @@ impl TableDelegate for PackageTableDelegate {
         };
         panel_entity.read_with(cx, |panel, app| {
             let theme = app.theme();
-            let Some(pkg_ix) = panel.filtered_package_indices(app).get(row_ix).copied() else {
+            let Some(pkg_ix) = panel.cached_filtered_indices(app).get(row_ix).copied() else {
                 return div().into_any_element();
             };
             let Some(pkg) = panel.packages.get(pkg_ix) else {

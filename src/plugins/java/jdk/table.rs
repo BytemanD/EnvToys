@@ -278,7 +278,7 @@ impl TableDelegate for JdkTableDelegate {
         let Some(panel) = self.panel.upgrade() else {
             return 0;
         };
-        panel.read_with(cx, |panel, _| panel.version_rows().len())
+        panel.read_with(cx, |panel, _| panel.cached_version_rows().len())
     }
 
     fn column(&self, col_ix: usize, _cx: &App) -> Column {
@@ -314,7 +314,7 @@ impl TableDelegate for JdkTableDelegate {
             return div().into_any_element();
         };
         let Some(row) =
-            panel_entity.read_with(cx, |panel, _| panel.version_rows().get(row_ix).cloned())
+            panel_entity.read_with(cx, |panel, _| panel.cached_version_rows().get(row_ix).cloned())
         else {
             return div().into_any_element();
         };

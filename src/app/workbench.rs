@@ -5,7 +5,6 @@
 //! GPUI 质感：中性深色分层、紧凑间距、细边框与选中行层次。
 
 use gpui_kit::component::input::{AnyInputState, Input, InputEvent, InputState};
-// use gpui_kit::component::separator::Separator;
 
 use gpui_kit::component::sidebar::{
     Sidebar, SidebarCollapsible, SidebarFooter, SidebarGroup, SidebarItem, SidebarMenu,
@@ -16,7 +15,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::{AnyElement, Context, Entity, KeyDownEvent, Subscription, Window, div, px};
 use gpui_kit::prelude::*;
-// use rusqlite::types::Type::Text;
 
 use crate::app::preferences::PreferencesPanel;
 use crate::components::icons;
@@ -39,9 +37,10 @@ pub struct Workbench {
     selected: String,
     show_settings: bool,
     pip: Entity<PipPanel>,
-    nacos: Entity<NacosPanel>,
-    java: Entity<JavaPanel>,
-    mysql: Entity<MysqlPanel>,
+    /// 其余模块首次切换到时再创建，避免启动时并行执行磁盘/网络扫描。
+    nacos: Option<Entity<NacosPanel>>,
+    java: Option<Entity<JavaPanel>>,
+    mysql: Option<Entity<MysqlPanel>>,
     settings: Entity<SettingsPanel>,
     search_input: Entity<InputState>,
     _search_events: Subscription,
@@ -52,10 +51,8 @@ pub struct Workbench {
 
 impl Workbench {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Pip 为默认模块且 Ctrl+K 直接聚焦其搜索框，保持启动时创建；其余按需懒加载。
         let pip = cx.new(|cx| PipPanel::new(window, cx));
-        let nacos = cx.new(|cx| NacosPanel::new(window, cx));
-        let java = cx.new(|cx| JavaPanel::new(window, cx));
-        let mysql = cx.new(|cx| MysqlPanel::new(window, cx));
         let prefs = cx.new(|cx| PreferencesPanel::new(window, cx));
         let workbench_weak = cx.entity().downgrade();
         let settings = cx.new(|_cx| SettingsPanel::new(prefs.clone(), workbench_weak));
@@ -76,10 +73,9 @@ impl Workbench {
             selected: "pip".into(),
             show_settings: false,
             pip,
-            nacos,
-            java,
-            mysql,
-            // prefs,
+            nacos: None,
+            java: None,
+            mysql: None,
             settings,
             search_input,
             _search_events: search_events,
@@ -294,7 +290,7 @@ impl Render for Workbench {
                     .flex()
                     .flex_row()
                     .child(self.render_sidebar(window, cx))
-                    .child(self.render_content(cx)),
+                    .child(self.render_content(window, cx)),
             )
     }
 }
@@ -390,7 +386,33 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// 首次展示某模块时才构造其面板，避免启动阶段触发其它模块的扫描与网络请求。
+    fn plugin_view(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        match id {
+            "pip" => self.pip.clone().into_any_element(),
+            "nacos" => {
+                let panel = self
+                    .nacos
+                    .get_or_insert_with(|| cx.new(|cx| NacosPanel::new(window, cx)));
+                panel.clone().into_any_element()
+            }
+            "jdk" => {
+                let panel = self
+                    .java
+                    .get_or_insert_with(|| cx.new(|cx| JavaPanel::new(window, cx)));
+                panel.clone().into_any_element()
+            }
+            "mysql" => {
+                let panel = self
+                    .mysql
+                    .get_or_insert_with(|| cx.new(|cx| MysqlPanel::new(window, cx)));
+                panel.clone().into_any_element()
+            }
+            _ => self.render_placeholder(&self.active_meta(), cx),
+        }
+    }
+
+    fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let body = if self.show_settings {
             self.settings.clone().into_any_element()
         } else {
@@ -398,13 +420,7 @@ impl Workbench {
             if !meta.built {
                 self.render_placeholder(&meta, cx)
             } else {
-                match meta.id {
-                    "pip" => self.pip.clone().into_any_element(),
-                    "nacos" => self.nacos.clone().into_any_element(),
-                    "jdk" => self.java.clone().into_any_element(),
-                    "mysql" => self.mysql.clone().into_any_element(),
-                    _ => self.render_placeholder(&meta, cx),
-                }
+                self.plugin_view(&meta.id, window, cx)
             }
         };
         // 包裹层必须占满侧栏之外的剩余空间并给出确定高度，否则内部 Entity 视图按内容高布局，底部状态栏被挤出可视区。

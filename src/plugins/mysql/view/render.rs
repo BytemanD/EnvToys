@@ -2,6 +2,7 @@ use gpui_kit::component::{Sizable, table::DataTable};
 
 use crate::components::design::{
     EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TopProgress,
+    panel_status_bar,
 };
 use crate::components::typography::{caption, muted, subtitle, title};
 use crate::components::view_switch::{ListViewMode, list_view_switch};
@@ -227,41 +228,20 @@ impl MysqlPanel {
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let status_color = match self.status_tone {
-            StatusTone::Error => cx.theme().danger,
-            StatusTone::Success => cx.theme().success,
-            StatusTone::Working => cx.theme().accent,
-            StatusTone::Warning => cx.theme().warning,
-            StatusTone::Info => cx.theme().muted_foreground,
-        };
-        div()
-            .h(px(30.))
-            .flex_shrink_0()
-            .child(
-                StatusBar::new()
-                    .size_full()
-                    .left(
-                        h_flex()
-                            .items_center()
-                            .gap(px(SPACE_2))
-                            .when(self.busy || self.pending.is_some() || self.row_action.is_some(), |this| {
-                                this.child(Spinner::new().xsmall())
-                            })
-                            .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(status_color))
-                            .child(muted(self.status.clone()).color(status_color)),
-                    )
-                    .right(
-                        h_flex()
-                            .gap(px(SPACE_2))
-                            .child(caption(format!("实例 {}", self.instances.len())))
-                            .child(caption(if self.catalog_loaded {
-                                format!("在线版本 {}", self.versions.len())
-                            } else {
-                                "在线版本 未加载".to_string()
-                            })),
-                    ),
-            )
-            .into_any_element()
+        panel_status_bar(
+            self.status.clone(),
+            self.status_tone,
+            self.busy || self.pending.is_some() || self.row_action.is_some(),
+            h_flex()
+                .gap(px(SPACE_2))
+                .child(caption(format!("实例 {}", self.instances.len())))
+                .child(caption(if self.catalog_loaded {
+                    format!("在线版本 {}", self.versions.len())
+                } else {
+                    "在线版本 未加载".to_string()
+                })),
+            cx,
+        )
     }
 }
 

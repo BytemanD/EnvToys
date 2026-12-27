@@ -93,13 +93,7 @@ impl PipPanel {
                     }
 
                     if let Some((text, tone)) = message {
-                        let color = match tone {
-                            StatusTone::Error => cx.theme().danger,
-                            StatusTone::Success => cx.theme().success,
-                            StatusTone::Working => cx.theme().accent,
-                            StatusTone::Info => cx.theme().muted_foreground,
-                        };
-                        content = content.child(caption(text).color(color));
+                        content = content.child(caption(text).color(tone.color(cx)));
                     }
                     content
                 })
@@ -109,7 +103,6 @@ impl PipPanel {
                     let prune_weak = weak_f.clone();
                     let clean_weak = weak_f.clone();
                     DialogFooter::new()
-                        // .child(DialogClose::new().trigger(|b| b.outline().label("关闭")))
                         .child(
                             Button::new("cache-prune")
                                 .primary()
@@ -228,9 +221,6 @@ impl PipPanel {
 
     /// 环境信息键值行：字段与来源见调研结论；拿不到的值显示占位，不编造。
     fn render_info_fields(info: &EnvInspect, env_name: &str, uv: &str) -> AnyElement {
-        // let index = UvConfigService::load()
-        //     .map(|cfg| cfg.default_index)
-        //     .unwrap_or_default();
         let is_venv = info.is_virtual_env();
         let arch_bits = format!("{} · {} 位", info.architecture, info.pointer_bits);
         let rows = vec![

@@ -4,7 +4,7 @@
 //! 与标准组件渲染。所有子进程 / 文件选择都在后台执行器里跑，UI 线程不阻塞。
 
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{
@@ -14,7 +14,6 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     spinner::Spinner,
-    status_bar::StatusBar,
     table::{DataTable, TableEvent, TableState},
     v_flex,
 };
@@ -23,10 +22,11 @@ use gpui_kit::{AnyElement, Context, Entity, Subscription, Window, div, px};
 
 use crate::components::design::{
     EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SharedRowSelection,
-    TopProgress, row_selection,
+    StatusTone, TopProgress, panel_status_bar, row_selection,
 };
 use crate::components::typography::{caption, label, muted, subtitle, title};
 use crate::components::icons;
+use crate::core::debounce::{DebouncedSave, DebouncedSaveHost, schedule_debounced_save};
 use crate::core::elevation::is_elevated;
 use crate::core::winsw::{
     POLL_INTERVAL, POLL_TIMEOUT, SETTLE_TIMEOUT, display_status_during_action,
@@ -37,19 +37,10 @@ use crate::plugins::nacos::models::{ActionOutcome, InstanceAction, NacosInstance
 use crate::plugins::nacos::service::NacosService;
 use crate::plugins::nacos::table::NacosTableDelegate;
 
-/// 状态栏消息语气。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum StatusTone {
-    #[default]
-    Info,
-    Working,
-    Success,
-    Warning,
-    Error,
-}
-
 /// 非提权下执行服务写操作时的提示文案。
 const ADMIN_REQUIRED_MSG: &str = "请以管理员身份运行本应用后再操作服务";
+/// 鉴权输入框编辑后的落盘防抖时长。
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// Nacos 操作台视图。
 pub struct NacosPanel {
@@ -76,6 +67,13 @@ pub struct NacosPanel {
     _auth_events: Vec<Subscription>,
     status: String,
     status_tone: StatusTone,
+    debounced_save: DebouncedSave,
+}
+
+impl DebouncedSaveHost for NacosPanel {
+    fn debounced_save(&self) -> &DebouncedSave {
+        &self.debounced_save
+    }
 }
 
 impl NacosPanel {
@@ -93,27 +91,57 @@ impl NacosPanel {
             cx.subscribe_in(
                 &auth_key_input,
                 window,
-                |this, input, _event: &InputEvent, _window, cx| {
-                    this.cfg.auth_identity_key = input.read(cx).value().trim().to_string();
-                    this.cfg.save();
+                |this, input, event: &InputEvent, _window, cx| {
+                    let flush = matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. });
+                    if !flush && !matches!(event, InputEvent::Change) {
+                        return;
+                    }
+                    this.cfg.auth_identity_key = input.read(cx).value().to_string();
+                    schedule_debounced_save(
+                        &mut this.debounced_save,
+                        cx,
+                        if flush { Duration::ZERO } else { SAVE_DEBOUNCE },
+                        |this| this.cfg.clone(),
+                        |cfg| cfg.save(),
+                    );
                     cx.notify();
                 },
             ),
             cx.subscribe_in(
                 &auth_value_input,
                 window,
-                |this, input, _event: &InputEvent, _window, cx| {
-                    this.cfg.auth_identity_value = input.read(cx).value().trim().to_string();
-                    this.cfg.save();
+                |this, input, event: &InputEvent, _window, cx| {
+                    let flush = matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. });
+                    if !flush && !matches!(event, InputEvent::Change) {
+                        return;
+                    }
+                    this.cfg.auth_identity_value = input.read(cx).value().to_string();
+                    schedule_debounced_save(
+                        &mut this.debounced_save,
+                        cx,
+                        if flush { Duration::ZERO } else { SAVE_DEBOUNCE },
+                        |this| this.cfg.clone(),
+                        |cfg| cfg.save(),
+                    );
                     cx.notify();
                 },
             ),
             cx.subscribe_in(
                 &auth_secret_input,
                 window,
-                |this, input, _event: &InputEvent, _window, cx| {
-                    this.cfg.auth_token_secret = input.read(cx).value().trim().to_string();
-                    this.cfg.save();
+                |this, input, event: &InputEvent, _window, cx| {
+                    let flush = matches!(event, InputEvent::Blur | InputEvent::PressEnter { .. });
+                    if !flush && !matches!(event, InputEvent::Change) {
+                        return;
+                    }
+                    this.cfg.auth_token_secret = input.read(cx).value().to_string();
+                    schedule_debounced_save(
+                        &mut this.debounced_save,
+                        cx,
+                        if flush { Duration::ZERO } else { SAVE_DEBOUNCE },
+                        |this| this.cfg.clone(),
+                        |cfg| cfg.save(),
+                    );
                     cx.notify();
                 },
             ),
@@ -159,6 +187,7 @@ impl NacosPanel {
             _auth_events: auth_events,
             status: "就绪".into(),
             status_tone: StatusTone::Info,
+            debounced_save: DebouncedSave::default(),
         };
         this.refresh(cx);
         this

@@ -3,6 +3,7 @@
 //! 所有下载、解压、子进程与数据库操作都在后台执行器里跑，UI 线程不阻塞。
 //! 安装机制与 JetBrains 一致：下载 zip → SHA-256 校验 → 解压到指定目录，不运行 exe 安装器。
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 
 use gpui_kit::component::{
@@ -11,14 +12,13 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputState},
     spinner::Spinner,
-    status_bar::StatusBar,
     table::TableState,
     v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Window, div, px};
 
-use crate::components::design::{SPACE_2, SPACE_3};
+use crate::components::design::{SPACE_2, SPACE_3, StatusTone, panel_status_bar};
 use crate::components::typography::{caption, muted};
 use crate::components::view_switch::ListViewMode;
 use crate::components::icons;
@@ -29,16 +29,6 @@ use crate::plugins::java::jdk::models::{
 use crate::plugins::java::jdk::service::JdkService;
 use crate::plugins::java::jdk::table::{JdkTableDelegate, JdkVersionRow};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum StatusTone {
-    #[default]
-    Info,
-    Working,
-    Success,
-    Warning,
-    Error,
-}
-
 /// JDK 操作台视图。
 pub struct JdkPanel {
     service: JdkService,
@@ -46,6 +36,8 @@ pub struct JdkPanel {
     /// 三态列表视图：默认仅显示已安装，在线目录按需懒加载。
     view_mode: ListViewMode,
     table_state: Entity<TableState<JdkTableDelegate>>,
+    /// 合并后的可见行缓存：由 `refresh_table` 失效，按行/列渲染时只读缓存。
+    rows_cache: RefCell<Option<Vec<JdkVersionRow>>>,
     releases: Vec<JdkRelease>,
     catalog_loading: bool,
     catalog_error: Option<String>,
@@ -78,6 +70,7 @@ impl JdkPanel {
             installs,
             view_mode: ListViewMode::default(),
             table_state,
+            rows_cache: RefCell::new(None),
             releases: Vec::new(),
             catalog_loading: false,
             catalog_error: None,
@@ -96,9 +89,19 @@ impl JdkPanel {
         self.status_tone = tone;
     }
 
+    /// 合并后的可见行：缓存未就绪时按需计算一次，表格代理按行/列查询不会重复归并。
+    pub(super) fn cached_version_rows(&self) -> std::cell::Ref<'_, [JdkVersionRow]> {
+        if self.rows_cache.borrow().is_none() {
+            *self.rows_cache.borrow_mut() = Some(self.build_version_rows());
+        }
+        std::cell::Ref::map(self.rows_cache.borrow(), |rows| {
+            rows.as_deref().unwrap_or(&[])
+        })
+    }
+
     /// 按当前视图模式生成合并后的版本行：同一版本的在线条目与本机副本合为一行，
     /// 不再区分「在线组 / 已安装组」。历史遗留的同版本多副本挂在同一行。
-    pub(super) fn version_rows(&self) -> Vec<JdkVersionRow> {
+    fn build_version_rows(&self) -> Vec<JdkVersionRow> {
         let show_installed = self.view_mode.includes_installed();
         let show_online = self.view_mode.includes_online();
 
@@ -197,7 +200,8 @@ impl JdkPanel {
         rows
     }
 
-    fn refresh_table(&self, cx: &mut Context<Self>) {
+    fn refresh_table(&mut self, cx: &mut Context<Self>) {
+        self.rows_cache.take();
         let _ = self.table_state.update(cx, |table, cx| table.refresh(cx));
     }
 

@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable, StyledExt as _, h_flex, skeleton::Skeleton, spinner::Spinner, v_flex,
+    ActiveTheme as _, Sizable, StyledExt as _, h_flex, skeleton::Skeleton, spinner::Spinner,
+    status_bar::StatusBar, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -269,4 +270,55 @@ impl RenderOnce for TopProgress {
                     ),
             )
     }
+}
+
+/// 各模块共用的状态栏语气。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StatusTone {
+    #[default]
+    Info,
+    Working,
+    Success,
+    Warning,
+    Error,
+}
+
+impl StatusTone {
+    pub fn color(self, cx: &App) -> Hsla {
+        match self {
+            Self::Error => cx.theme().danger,
+            Self::Success => cx.theme().success,
+            Self::Working => cx.theme().accent,
+            Self::Warning => cx.theme().warning,
+            Self::Info => cx.theme().muted_foreground,
+        }
+    }
+}
+
+/// 各模块共用的底部状态栏：状态点、忙碌旋转指示与右侧计数信息。
+pub fn panel_status_bar(
+    status: impl Into<SharedString>,
+    tone: StatusTone,
+    busy: bool,
+    right: impl IntoElement,
+    cx: &App,
+) -> AnyElement {
+    let color = tone.color(cx);
+    div()
+        .h(px(30.))
+        .flex_shrink_0()
+        .child(
+            StatusBar::new()
+                .size_full()
+                .left(
+                    h_flex()
+                        .items_center()
+                        .gap(px(SPACE_2))
+                        .when(busy, |this| this.child(Spinner::new().xsmall()))
+                        .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(color))
+                        .child(muted(status).color(color)),
+                )
+                .right(right),
+        )
+        .into_any_element()
 }
