@@ -3,8 +3,9 @@
 //! 底层使用 `ToggleGroup::segmented().single()`，即 gpui-component 的
 //! SegmentedControl；在线数据按需懒加载，默认只展示本地已安装项。
 
+use gpui::{Hsla, Styled, prelude::FluentBuilder};
 use gpui_kit::component::{
-    button::{Toggle, ToggleGroup, ToggleVariants},
+    ActiveTheme, button::{Toggle, ToggleGroup, ToggleVariants}, theme,
 };
 use gpui_kit::{App, AnyElement, IntoElement};
 
@@ -53,6 +54,7 @@ impl ListViewMode {
 /// Render segmented view switch: All / Online / Installed.
 pub fn list_view_switch(
     id: &'static str,
+    cx: &mut App,
     mode: ListViewMode,
     online_count: Option<usize>,
     on_select: impl Fn(ListViewMode, &mut App) + 'static,

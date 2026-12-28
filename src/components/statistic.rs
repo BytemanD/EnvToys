@@ -16,6 +16,7 @@ pub struct StatisticCard {
     description: Option<SharedString>,
     icon: Option<AnyElement>,
     unit: Option<SharedString>,
+    compact: bool,
 }
 
 impl StatisticCard {
@@ -26,7 +27,14 @@ impl StatisticCard {
             description: None,
             icon: None,
             unit: None,
+            compact: false,
         }
+    }
+
+    /// 页头用的紧凑形态：更小的数值与内边距，方便多个卡片并排。
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
     }
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
@@ -46,16 +54,21 @@ impl StatisticCard {
     /// 数值与单位区域，直接读取自身字段。
     /// 返回 `AnyElement`（不捕获 `&self` 生命周期），这样 `render` 里调用后仍可移动其他字段。
     pub fn render_body(&self, cx: &mut App) -> AnyElement {
+        let value = if self.compact {
+            div().text_lg().font_weight(FontWeight::BOLD).child(self.value.clone())
+        } else {
+            div().text_3xl().font_weight(FontWeight::BOLD).child(self.value.clone())
+        };
         h_flex()
             .gap_2()
             .items_end()
-            .child(div().text_3xl().font_weight(FontWeight::BOLD).child(self.value.clone()))
+            .child(value)
             .when_some(self.unit.clone(), |this, u| {
                 this.child(
                     div()
                         .text_color(cx.theme().muted_foreground)
-                        .text_sm()
-                        .my(px(8.))
+                        .text_xs()
+                        .when(!self.compact, |this| this.my(px(8.)))
                         .child(u),
                 )
             })
@@ -71,10 +84,13 @@ impl RenderOnce for StatisticCard {
 
         h_flex()
             .items_center()
-            .min_w_20()
+            .when(self.compact, |this| {
+                this.min_w(px(64.)).px(px(SPACE_2)).py(px(SPACE_1))
+            })
+            .when(!self.compact, |this| {
+                this.min_w_20().px(px(SPACE_3)).py(px(SPACE_1))
+            })
             .gap(px(SPACE_2))
-            .px(px(SPACE_3))
-            .py(px(SPACE_1))
             .rounded(px(RADIUS_MD))
             .border_1()
             .border_color(border)

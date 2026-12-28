@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::component::toolbar::Toolbar;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable, StyledExt as _, h_flex, skeleton::Skeleton, spinner::Spinner,
     status_bar::StatusBar, v_flex,
@@ -321,4 +322,26 @@ pub fn panel_status_bar(
                 .right(right),
         )
         .into_any_element()
+}
+
+
+/// 面板操作栏：48px 高的无边框长卡片，用气泡底、轻投影与 1px 上亮下暗的
+/// inset 边缘光模拟玻璃质感，避免内部按钮的描边与外层边框叠成两层线。
+pub fn panel_toolbar(id: impl Into<SharedString>, cx: &mut App) -> Toolbar {
+    let (top, bottom) = if cx.theme().is_dark() {
+        (hsla(0., 0., 1., 0.14), hsla(0., 0., 0., 0.26))
+    } else {
+        (hsla(0., 0., 1., 0.85), hsla(0., 0., 0., 0.07))
+    };
+    let mut shadows = vec![
+        BoxShadow::new(px(0.), px(1.), top).inset(),
+        BoxShadow::new(px(0.), px(-1.), bottom).inset(),
+    ];
+    shadows.extend(card_shadow(cx));
+
+    Toolbar::new(id.into())
+        .large()
+        .rounded(px(RADIUS_MD))
+        .bg(cx.theme().group_box)
+        .shadow(shadows)
 }

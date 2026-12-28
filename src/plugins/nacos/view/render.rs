@@ -1,53 +1,39 @@
-//! Nacos 视图渲染：页头、命令栏、鉴权配置、实例表与状态栏。
+//! Nacos 视图渲染：操作栏、鉴权配置与实例表。
+
+use crate::components::design::panel_toolbar;
+use crate::components::{Panel, StatisticCard};
 
 use super::*;
 
 impl Render for NacosPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .id("nacos-panel")
-            .size_full()
-            .flex_col()
-            .overflow_hidden()
-            .child(
+        Panel::new("nacos-panel", "Nacos", "离线 zip 部署 · WinSW 服务管理 · 多版本共存")
+            .stat(
+                StatisticCard::new("实例", self.instances.len().to_string())
+                    .unit("个")
+                    .compact(),
+            )
+            .toolbar(self.render_tool(cx))
+            .content(
                 v_flex()
                     .flex_1()
                     .min_h_0()
-                    .p(px(SPACE_4))
                     .gap(px(SPACE_3))
-                    .child(self.render_header(cx))
-                    .child(self.render_command_bar(cx))
                     .child(self.render_auth_group(cx))
                     .child(self.render_instance_pane(cx)),
             )
-            .child(self.render_status_bar(cx))
+            .status(
+                self.status.clone(),
+                self.status_tone,
+                self.busy || self.pending.is_some() || self.row_action.is_some(),
+            )
     }
 }
 
 impl NacosPanel {
-    /// 页头：模块标题、说明与刷新入口。
-    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
-            .items_center()
-            .justify_between()
-            .gap(px(SPACE_2))
-            .child(
-                v_flex()
-                    .gap(px(2.))
-                    .child(title("Nacos"))
-                    .child(subtitle("离线 zip 部署 · WinSW 服务管理 · 多版本共存")),
-            )
-            .child(
-                Button::new("refresh-nacos")
-                    .ghost()
-                    .icon(icons::icon_refresh())
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            )
-            .into_any_element()
-    }
 
-    /// 命令栏：选择离线包 + 部署。
-    fn render_command_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// 操作栏：选择离线包、部署与刷新。
+    fn render_tool(&self, cx: &mut Context<Self>) -> AnyElement {
         let picked_label = self
             .picked_zip
             .as_ref()
@@ -58,9 +44,7 @@ impl NacosPanel {
             })
             .unwrap_or_else(|| "选择 nacos zip 离线包".to_string());
 
-        h_flex()
-            .gap(px(SPACE_2))
-            .items_center()
+        panel_toolbar("nacos-toolbar", cx)
             .child(
                 Button::new("pick-zip")
                     .outline()
@@ -77,6 +61,13 @@ impl NacosPanel {
                         this.child(Spinner::new().xsmall())
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.deploy(cx))),
+            )
+            .content(div().flex_1())
+            .child(
+                Button::new("refresh-nacos")
+                    .ghost()
+                    .icon(icons::icon_refresh())
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
             .into_any_element()
     }
@@ -126,17 +117,6 @@ impl NacosPanel {
             .into_any_element()
     }
 
-    fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        panel_status_bar(
-            self.status.clone(),
-            self.status_tone,
-            self.busy || self.pending.is_some() || self.row_action.is_some(),
-            h_flex()
-                .gap(px(SPACE_2))
-                .child(caption(format!("实例 {}", self.instances.len()))),
-            cx,
-        )
-    }
 }
 
 /// 鉴权输入行：固定宽度标签 + 标准输入框。

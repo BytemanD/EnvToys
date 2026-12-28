@@ -18,7 +18,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Window, div, px};
 
-use crate::components::design::{SPACE_2, SPACE_3, StatusTone, panel_status_bar};
+use crate::components::design::{SPACE_2, SPACE_3, StatusTone};
 use crate::components::typography::{caption, label, muted};
 use crate::components::view_switch::ListViewMode;
 use crate::components::icons;

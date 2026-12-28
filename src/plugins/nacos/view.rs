@@ -21,10 +21,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Subscription, Window, div, px};
 
 use crate::components::design::{
-    EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SharedRowSelection,
-    StatusTone, TopProgress, panel_status_bar, row_selection,
+    EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SharedRowSelection,
+    StatusTone, TopProgress, row_selection,
 };
-use crate::components::typography::{caption, label, muted, subtitle, title};
+use crate::components::typography::{caption, label, muted};
 use crate::components::icons;
 use crate::core::debounce::{DebouncedSave, DebouncedSaveHost, schedule_debounced_save};
 use crate::core::elevation::is_elevated;

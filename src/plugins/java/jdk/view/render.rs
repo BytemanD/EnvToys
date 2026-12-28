@@ -5,74 +5,61 @@
 
 use gpui_kit::component::{Sizable, table::DataTable};
 
-use crate::components::design::{
-    EmptyState, ListSkeleton, RADIUS_SM, SPACE_2, SPACE_3, SPACE_4, TopProgress,
-};
-use crate::components::typography::{caption, muted, subtitle, title};
+use crate::components::design::{EmptyState, ListSkeleton, SPACE_2, SPACE_3, TopProgress, panel_toolbar};
+use crate::components::typography::muted;
 use crate::components::view_switch::{ListViewMode, list_view_switch};
-use crate::components::{SectionCard, StatisticCard, icons};
+use crate::components::{Panel, StatisticCard, icons};
 
 use super::*;
 
 impl JdkPanel {
     fn render_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
-            .size_full()
-            .overflow_hidden()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .p(px(SPACE_4))
-                    .gap(px(SPACE_2))
-                    .child(self.render_header(cx))
-                    .child(self.render_list_card(cx)),
-            )
-            .child(self.render_status_bar(cx))
-            .into_any_element()
+        Panel::new(
+            "jdk-panel",
+            "JDK 管理",
+            "多版本归档安装 · 默认 JDK 写入用户环境变量 · 重写系统级注册表",
+        )
+        .icon(
+            icons::icon_openjdk()
+                .size(px(40.))
+                .text_color(cx.theme().foreground),
+        )
+        .stat(
+            StatisticCard::new("已安装", self.installs.len().to_string())
+                .unit("个")
+                .compact(),
+        )
+        .toolbar(self.render_tool(cx))
+        .content(self.render_list_card(cx))
+        .status(
+            self.status.clone(),
+            self.status_tone,
+            self.pending.is_some() || self.catalog_loading,
+        )
+        .into_any_element()
     }
 
-    /// 页头：模块标题、说明，以及两个低频离线入口。
-    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
-            .items_center()
-            .justify_between()
-            .gap_1()
-            .child(
-                icons::icon_openjdk()
-                    .size(px(40.))
-                    .text_color(cx.theme().foreground),
-            )
-            .child(v_flex().gap_1().child(title("JDK 管理")).child(subtitle(
-                "多版本归档安装 · 默认 JDK 写入用户环境变量 · 重写系统级注册表",
-            )))
-            .child(div().flex_1())
-            .child(StatisticCard::new("已安装", self.installs.len().to_string()).unit("个"))
-            .into_any_element()
-    }
-
-    /// 合并列表卡片：三段开关 + 在线主版本筛选 + 单张 DataTable。
-    fn render_list_card(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// 操作栏：视图筛选与离线安装、引用本机、应用与刷新入口。
+    fn render_tool(&self, cx: &mut Context<Self>) -> AnyElement {
         let mode = self.view_mode;
         let busy = self.pending.is_some();
         let show_installed = mode.includes_installed();
-        let show_online = mode.includes_online();
-
         let weak = cx.weak_entity();
-        // 目录未成功加载前不显示「在线 (0)」，避免首屏误导。
         let online_count = if self.catalog_loaded {
             Some(self.releases.len())
         } else {
             None
         };
-        let switch = list_view_switch("jdk-view-switch", mode, online_count, move |next, cx| {
-            if let Some(panel) = weak.upgrade() {
-                panel.update(cx, |this, cx| this.set_view_mode(next, cx));
-            }
+        let switch = list_view_switch(
+            "jdk-view-switch", cx,
+             mode, online_count,
+              move |next, cx| {
+                if let Some(panel) = weak.upgrade() {
+                    panel.update(cx, |this, cx| this.set_view_mode(next, cx)
+            
+            );
+                }
         });
-
-        let title_row = h_flex().items_center().gap(px(SPACE_3)).child(switch);
-
         let installing_zip = self
             .pending
             .as_deref()
@@ -85,11 +72,7 @@ impl JdkPanel {
                 Button::new("jdk-open-zip-dialog")
                     .outline()
                     .icon(icons::icon_archive())
-                    .label(if installing_zip {
-                        "安装中"
-                    } else {
-                        "离线安装"
-                    })
+                    .label(if installing_zip { "安装中" } else { "离线安装" })
                     .disabled(busy)
                     .when(installing_zip, |button| {
                         button.child(Spinner::new().xsmall())
@@ -102,11 +85,7 @@ impl JdkPanel {
                 Button::new("jdk-import-local-btn")
                     .outline()
                     .icon(icons::icon_folder())
-                    .label(if importing {
-                        "识别中"
-                    } else {
-                        "引用本机 JDK"
-                    })
+                    .label(if importing { "识别中" } else { "引用本机 JDK" })
                     .disabled(busy)
                     .when(importing, |button| button.child(Spinner::new().xsmall()))
                     .on_click(cx.listener(|this, _, _, cx| this.import_local(cx))),
@@ -128,6 +107,19 @@ impl JdkPanel {
                 .on_click(cx.listener(|this, _, _, cx| this.refresh_current_force(cx))),
         );
 
+        panel_toolbar("jdk-toolbar", cx)
+            .content(switch)
+            .content(div().flex_1())
+            .content(trailing)
+            .into_any_element()
+    }
+
+    /// 合并列表卡片：三段开关 + 在线主版本筛选 + 单张 DataTable。
+    fn render_list_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mode = self.view_mode;
+        let show_installed = mode.includes_installed();
+        let show_online = mode.includes_online();
+
         let has_installed = show_installed && !self.installs.is_empty();
         let has_online = show_online && !self.releases.is_empty();
         let has_rows = has_installed || has_online;
@@ -141,12 +133,12 @@ impl JdkPanel {
             let err = self.catalog_error.clone().unwrap_or_default();
             Some(
                 div()
-                    .px(px(SPACE_3))
-                    .py(px(SPACE_2))
-                    .rounded(px(RADIUS_SM))
-                    .bg(cx.theme().warning.opacity(0.10))
-                    .border_1()
-                    .border_color(cx.theme().warning.opacity(0.25))
+                    // .px(px(SPACE_3))
+                    // .py(px(SPACE_2))
+                    // .rounded(px(RADIUS_SM))
+                    // .bg(cx.theme().warning.opacity(0.10))
+                    // .border_1()
+                    // .border_color(cx.theme().warning.opacity(0.25))
                     .child(muted(format!("{err}（仍可从本地 zip 安装）")).color(cx.theme().warning))
                     .into_any_element(),
             )
@@ -178,19 +170,12 @@ impl JdkPanel {
                 .into_any_element()
         };
 
-        SectionCard::new("jdk-list")
+        v_flex()
             .flex_1()
             .min_h_0()
-            .title(title_row)
-            .trailing(trailing)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap(px(SPACE_2))
-                    .when_some(error_banner, |this, banner| this.child(banner))
-                    .child(content),
-            )
+            .gap(px(SPACE_2))
+            .when_some(error_banner, |this, banner| this.child(banner))
+            .child(content)
             .into_any_element()
     }
 
@@ -212,17 +197,6 @@ impl JdkPanel {
         }
     }
 
-    fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        panel_status_bar(
-            self.status.clone(),
-            self.status_tone,
-            self.pending.is_some() || self.catalog_loading,
-            h_flex()
-                .gap(px(SPACE_2))
-                .child(caption(format!("已安装 {}", self.installs.len()))),
-            cx,
-        )
-    }
 }
 
 impl Render for JdkPanel {

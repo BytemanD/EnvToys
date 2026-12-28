@@ -108,6 +108,15 @@ impl Workbench {
         cx.notify();
     }
 
+    /// 侧栏 Java 子菜单：选中 JDK / Maven 子页并同步 JavaPanel 的活动标签。
+    fn select_java_tab(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_plugin("jdk", cx);
+        let panel = self
+            .java
+            .get_or_insert_with(|| cx.new(|cx| JavaPanel::new(window, cx)));
+        panel.update(cx, |panel, cx| panel.set_active_tab(tab, cx));
+    }
+
     fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.show_settings = true;
         self.show_history = false;
@@ -417,6 +426,39 @@ impl Workbench {
                 for meta in metas {
                     let selected = !self.show_settings && !self.show_history && self.selected == meta.id;
                     let id = meta.id;
+                    // Java 用侧栏子菜单代替面板内 TabBar：点击父项或 JDK 子项显示 JDK，Maven 子项切换子面板。
+                    if id == "jdk" {
+                        let java_tab = self
+                            .java
+                            .as_ref()
+                            .map(|panel| panel.read(cx).active_tab())
+                            .unwrap_or(0);
+                        let jdk_item = SidebarMenuItem::new("JDK")
+                            .id("nav-jdk")
+                            .active(selected && java_tab == 0)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.select_java_tab(0, window, cx)
+                            }));
+                        let maven_item = SidebarMenuItem::new("Maven")
+                            .id("nav-maven")
+                            .active(selected && java_tab == 1)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.select_java_tab(1, window, cx)
+                            }));
+                        menu = menu.child(
+                            SidebarMenuItem::new(meta.name)
+                                .id(id)
+                                .icon((meta.icon)())
+                                .active(selected && java_tab == 0)
+                                .default_open(true)
+                                .click_to_open(true)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.select_java_tab(0, window, cx)
+                                }))
+                                .children([jdk_item, maven_item]),
+                        );
+                        continue;
+                    }
                     let mut item = SidebarMenuItem::new(meta.name)
                         .id(id)
                         .icon((meta.icon)())
@@ -513,7 +555,6 @@ impl Workbench {
             .flex_1()
             .min_h_0()
             .size_full()
-            .p_2()
             .overflow_hidden()
             .child(body)
             .into_any_element()

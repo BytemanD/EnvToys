@@ -8,18 +8,18 @@ use gpui_kit::component::{
     h_flex,
     scroll::ScrollableElement as _,
     table::{DataTable, TableEvent, TableState},
-    toolbar::Toolbar,
     v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, KeyDownEvent, Subscription, Window, div, px};
 
 use crate::components::design::{
-    EmptyState, RADIUS_SM, SPACE_2, SPACE_3, SPACE_4, SharedRowSelection, StatusBadge, TEXT_XS,
-    card_border, panel_status_bar, row_selection,
+    EmptyState, RADIUS_SM, SPACE_2, SPACE_3, SharedRowSelection, StatusBadge, TEXT_XS,
+    StatusTone, card_border, panel_toolbar, row_selection,
 };
 use crate::components::icons;
-use crate::components::typography::{caption, muted, subtitle, title};
+use crate::components::typography::{caption, muted};
+use crate::components::{Panel, StatisticCard};
 use crate::core::operation_log::{self, OperationLog, format_time};
 use crate::{app::operation_history_table::HistoryTableDelegate};
 
@@ -216,44 +216,46 @@ impl OperationHistoryPanel {
 
 impl Render for OperationHistoryPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .id("operation-history-panel")
-            .size_full()
-            .flex_col()
-            .overflow_hidden()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .p(px(SPACE_4))
-                    .gap(px(SPACE_3))
-                    .child(self.render_header(cx))
-                    .child(self.render_tool(cx))
-                    .child(self.render_table(window, cx)),
+        let failures = self.entries.iter().filter(|entry| !entry.success).count();
+        let mut panel = Panel::new(
+            "operation-history-panel",
+            "操作历史",
+            "部署、启停与失败命令记录 · 最多保留 500 条",
+        )
+        .stat(
+            StatisticCard::new(
+                if self.only_failures { "当前异常" } else { "记录" },
+                self.entries.len().to_string(),
             )
-            .child(self.render_status_bar(cx))
+            .unit("条")
+            .compact(),
+        );
+        if !self.only_failures {
+            panel = panel.stat(
+                StatisticCard::new("异常", failures.to_string())
+                    .unit("条")
+                    .compact(),
+            );
+        }
+        panel
+            .toolbar(self.render_tool(cx))
+            .content(self.render_table(window, cx))
+            .status(
+                if self.only_failures {
+                    "仅显示异常记录"
+                } else {
+                    "显示全部记录"
+                },
+                StatusTone::Info,
+                false,
+            )
     }
 }
 
 impl OperationHistoryPanel {
-    fn render_header(&self, _cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
-            .items_center()
-            .justify_between()
-            .gap(px(SPACE_2))
-            .child(
-                v_flex()
-                    .gap(px(2.))
-                    .child(title("操作历史"))
-                    .child(subtitle("部署、启停与失败命令记录 · 最多保留 500 条")),
-            )
-            .into_any_element()
-    }
 
     fn render_tool(&self, cx: &mut Context<Self>) -> AnyElement {
-        return Toolbar::new("toolbar").border_1().rounded_sm().border_color(
-            cx.theme().border
-        )
+        return panel_toolbar("history-toolbar", cx)
             // .child(typography::title("筛选："))
             .child(
                 Toggle::new("history-only-failures")
@@ -329,17 +331,4 @@ impl OperationHistoryPanel {
             .into_any_element()
     }
 
-    fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        panel_status_bar(
-            if self.only_failures {
-                format!("异常 {} 条", self.entries.len())
-            } else {
-                format!("共 {} 条记录", self.entries.len())
-            },
-            crate::components::design::StatusTone::Info,
-            false,
-            h_flex().gap(px(SPACE_2)).child(caption("本地数据库")),
-            cx,
-        )
-    }
 }

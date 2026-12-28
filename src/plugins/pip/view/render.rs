@@ -1,110 +1,91 @@
-//! Pip 视图渲染：页头、环境选择、包表格与状态栏。
+//! Pip 视图渲染：操作栏、环境选择与包表格。
 
 use gpui_kit::component::Sizable;
 
-use crate::components::design::{
-    EmptyState, ListSkeleton, SPACE_1, SPACE_2, SPACE_3, SPACE_4, TopProgress, panel_status_bar,
-};
+use crate::components::design::{EmptyState, ListSkeleton, SPACE_2, SPACE_3, TopProgress, panel_toolbar};
+use crate::components::{Panel, StatisticCard};
 
 use super::*;
 
 impl Render for PipPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .id("pip-panel")
-            .size_full()
-            .flex_col()
-            .overflow_hidden()
-            .child(
+        Panel::new("pip-panel", "Python 环境", "uv 优先 · 环境与已安装包管理")
+            .stat(
+                StatisticCard::new("环境", self.envs.len().to_string())
+                    .unit("个")
+                    .compact(),
+            )
+            .stat(
+                StatisticCard::new("包", self.packages.len().to_string())
+                    .unit("个")
+                    .compact(),
+            )
+            .toolbar(self.render_tool(cx))
+            .content(
                 v_flex()
                     .flex_1()
                     .min_h_0()
-                    .p(px(SPACE_4))
                     .gap(px(SPACE_3))
-                    .child(self.render_header(cx))
-                    .child(self.render_env_bar(cx))
                     .child(self.render_package_pane(cx)),
             )
-            .child(self.render_status_bar(cx))
+            .status(
+                self.status.clone(),
+                self.status_tone,
+                self.upgrading.is_some() || self.installing.is_some(),
+            )
     }
 }
 
 impl PipPanel {
-    /// 页头：模块标题、说明与全局操作。
-    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
-            .items_center()
-            .justify_between()
-            .gap(px(SPACE_2))
-            .child(
-                v_flex()
-                    .gap(px(2.))
-                    .child(title("Python 环境"))
-                    .child(subtitle("uv 优先 · 环境与已安装包管理")),
-            )
-            .child(
-                h_flex()
-                    .gap(px(SPACE_1))
-                    .items_center()
-                    .child(
-                        Button::new("import-env")
-                            .ghost()
-                            .small()
-                            .label("导入虚拟环境")
-                            .on_click(cx.listener(|this, _, _, cx| this.import_environment(cx))),
-                    )
-                    .child(
-                        Button::new("config-env")
-                            .ghost()
-                            .small()
-                            .label("配置")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_config_dialog(window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("cache-env")
-                            .ghost()
-                            .small()
-                            .label("缓存")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_cache_dialog(window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("info-env")
-                            .ghost()
-                            .small()
-                            .label("环境信息")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_env_info_dialog(window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("remove-env")
-                            .danger()
-                            .small()
-                            .label("移除")
-                            .disabled(self.selected_env.is_none())
-                            .on_click(cx.listener(|this, _, _, cx| this.remove_selected(cx))),
-                    ),
-            )
-            .into_any_element()
-    }
 
-    /// 环境选择行：当前环境下拉。
-    fn render_env_bar(&self, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
-            .items_center()
-            .gap(px(SPACE_2))
-            .child(label("当前环境"))
-            .child(self.render_env_selector(cx))
-            .child(div().flex_1())
+    /// 操作栏：导入虚拟环境、配置、缓存、环境信息与移除入口。
+    fn render_tool(&self, cx: &mut Context<Self>) -> AnyElement {
+        panel_toolbar("pip-toolbar", cx)
+            .content(label("当前环境"))
+            .content(self.render_env_selector(cx))
+            .content(div().flex_1())
             .child(
                 Button::new("refresh-envs")
                     .ghost()
                     .icon(icons::icon_refresh())
                     .on_click(cx.listener(|this, _, _, cx| this.refresh_envs(cx))),
+            )
+            .child(
+                Button::new("import-env")
+                    .ghost()
+                    .label("导入虚拟环境")
+                    .on_click(cx.listener(|this, _, _, cx| this.import_environment(cx))),
+            )
+            .child(
+                Button::new("config-env")
+                    .ghost()
+                    .label("配置")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_config_dialog(window, cx)
+                    })),
+            )
+            .child(
+                Button::new("cache-env")
+                    .ghost()
+                    .label("缓存")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_cache_dialog(window, cx)
+                    })),
+            )
+            .child(
+                Button::new("info-env")
+                    .ghost()
+                    .label("环境信息")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_env_info_dialog(window, cx)
+                    })),
+            )
+            .child(
+                Button::new("remove-env")
+                    .warning()
+                    .label("移除")
+                    .disabled(self.selected_env.is_none())
+                    .on_click(cx.listener(|this, _, _, cx| this.remove_selected(cx))),
             )
             .into_any_element()
     }
@@ -250,16 +231,4 @@ impl PipPanel {
         pane
     }
 
-    fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        panel_status_bar(
-            self.status.clone(),
-            self.status_tone,
-            self.upgrading.is_some() || self.installing.is_some(),
-            h_flex()
-                .gap(px(SPACE_2))
-                .child(caption(format!("环境 {}", self.envs.len())))
-                .child(caption(format!("包 {}", self.packages.len()))),
-            cx,
-        )
-    }
 }
