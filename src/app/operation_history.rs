@@ -267,9 +267,6 @@ impl OperationHistoryPanel {
                         this.refresh(window, cx);
                     })),
             )
-            // .content(Separator::vertical().h_5())
-            // .child(
-            // )
             .content(div().flex_1())
             .child(
                 Button::new("history-refresh")
@@ -288,40 +285,6 @@ impl OperationHistoryPanel {
                     ),
             )
             .into_any_element();
-        // return h_flex()
-        //     .w_full()
-        //     .p_2()
-        //     .bg(cx.theme().group_box).border_2()
-        //     .gap(px(SPACE_2))
-        //     .child(
-        //         Toggle::new("history-only-failures")
-        //             .outline()
-        //             .label("仅异常")
-        //             .checked(self.only_failures)
-        //             .when(self.only_failures, |this| this.icon(icons::icon_checked()))
-        //             .on_click(cx.listener(|this, checked, window, cx| {
-        //                 this.only_failures = *checked;
-        //                 this.refresh(window, cx);
-        //             })),
-        //     )
-        //     .child(div().flex_1())
-        //     .child(
-        //         Button::new("history-refresh")
-        //             .ghost()
-        //             .icon(icons::icon_refresh())
-        //             .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
-        //     )
-        //     .child(
-        //         Button::new("history-clear")
-        //             .ghost()
-        //             .warning()
-        //             .label("清空")
-        //             .disabled(self.entries.is_empty())
-        //             .on_click(
-        //                 cx.listener(|this, _, window, cx| this.open_clear_dialog(window, cx)),
-        //             ),
-        //     )
-        //     .into_any_element();
     }
 
     fn render_table(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

@@ -79,7 +79,7 @@ pub fn icon_settings() -> Icon {
 
 /// 操作历史入口图标。
 pub fn icon_history() -> Icon {
-    Icon::new(IconName::FileText).size(px(15.))
+    Icon::new(IconName::ClockFading).size(px(15.))
 }
 pub fn icon_trash() -> Icon {
     Icon::new(IconName::Trash)
