@@ -28,6 +28,14 @@ impl JavaPanel {
             maven: cx.new(|cx| MavenPanel::new(window, cx)),
         }
     }
+
+    /// 后台自动对账：只刷新当前可见子面板。
+    pub(crate) fn refresh_current(&mut self, cx: &mut Context<Self>) {
+        match self.active_tab {
+            0 => self.jdk.update(cx, |panel, cx| panel.refresh_current(cx)),
+            _ => self.maven.update(cx, |panel, cx| panel.refresh_current(cx)),
+        }
+    }
 }
 
 impl Render for JavaPanel {

@@ -185,12 +185,25 @@ impl MysqlTableDelegate {
                             let sid_start = sid.clone();
                             let weak_stop = weak.clone();
                             let sid_stop = sid.clone();
+                            let weak_log = weak.clone();
+                            let sid_log = sid.clone();
                             let weak_uninstall = weak.clone();
                             let sid_uninstall = sid.clone();
                             let weak_delete = weak.clone();
                             let sid_delete = sid.clone();
                             let status = copy.status;
                             let title = format!("{sid}  :{port}");
+                            menu = menu.item(
+                                PopupMenuItem::new(format!("日志：{title}")).on_click(
+                                    move |_event, window, cx| {
+                                        if let Some(panel) = weak_log.upgrade() {
+                                            let _ = panel.update(cx, |panel, cx| {
+                                                panel.open_service_log_by_id(&sid_log, window, cx);
+                                            });
+                                        }
+                                    },
+                                ),
+                            );
                             if status == ServiceStatus::NotInstalled {
                                 menu = menu.item(
                                     PopupMenuItem::new(format!("安装：{title}")).on_click(
@@ -353,11 +366,22 @@ fn more_menu(
         .xsmall()
         .label("⋯")
         .dropdown_menu(move |menu, _window, _cx| {
+            let weak_log = weak.clone();
             let weak_uninstall = weak.clone();
             let weak_delete = weak.clone();
+            let sid_log = sid.clone();
             let sid_uninstall = sid.clone();
             let sid_delete = sid.clone();
             let mut menu = menu.min_w(px(140.));
+            menu = menu.item(
+                PopupMenuItem::new("查看日志").on_click(move |_event, window, cx| {
+                    if let Some(panel) = weak_log.upgrade() {
+                        let _ = panel.update(cx, |panel, cx| {
+                            panel.open_service_log_by_id(&sid_log, window, cx);
+                        });
+                    }
+                }),
+            );
             if !not_installed {
                 menu = menu.item(
                     PopupMenuItem::new("卸载")

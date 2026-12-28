@@ -3,6 +3,25 @@ use crate::components::design::{RADIUS_SM, SPACE_3};
 use crate::components::typography::{body, muted};
 
 impl MysqlPanel {
+    /// 查看指定实例的 WinSW stdout / stderr 尾部日志。
+    pub(crate) fn open_service_log_by_id(
+        &self,
+        service_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(instance) = self.instances.iter().find(|i| i.service_id == service_id) else {
+            return;
+        };
+        crate::app::service_log_dialog::open_service_log_dialog(
+            "MySQL 服务日志",
+            &instance.service_id,
+            &instance.install_dir,
+            window,
+            cx,
+        );
+    }
+
     /// 在线下载并部署确认弹窗。
     pub(crate) fn open_online_deploy_dialog(
         &mut self,

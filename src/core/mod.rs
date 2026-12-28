@@ -1,4 +1,6 @@
 pub mod archive;
+pub mod auto_refresh;
+pub mod catalog_cache;
 pub mod command;
 pub mod db;
 pub mod debounce;
@@ -7,9 +9,11 @@ pub mod elevation;
 pub mod gh_proxy;
 pub mod log;
 pub mod module_prefs;
+pub mod operation_log;
 pub mod paths;
 pub mod plugin;
 pub mod preferences;
 pub mod service_config;
+pub mod service_log;
 pub mod user_env;
 pub mod winsw;

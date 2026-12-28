@@ -8,7 +8,11 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::core::catalog_cache;
 use crate::plugins::java::jdk::models::{JdkRelease, compare_versions, install_id};
+
+/// 在线目录缓存键（落在 `<存储目录>/cache`）。
+const CATALOG_CACHE_KEY: &str = "jdk-catalog-v1";
 
 pub const ADOPTIUM_RELEASES_URL: &str = "https://api.adoptium.net/v3/info/available_releases";
 pub const ADOPTIUM_VENDOR: &str = "Temurin";
@@ -127,10 +131,29 @@ pub fn feature_releases_url(major: u32, page_size: u32) -> String {
     )
 }
 
+/// 获取在线目录：TTL 内复用 `<存储目录>/cache` 缓存，网络失败回退旧缓存。
+pub fn fetch_catalog() -> Result<Vec<JdkRelease>, String> {
+    fetch_catalog_inner(false)
+}
+
+/// 跳过 TTL 强制重新拉取在线目录（仍保留网络失败时的旧缓存兜底）。
+pub fn fetch_catalog_fresh() -> Result<Vec<JdkRelease>, String> {
+    fetch_catalog_inner(true)
+}
+
+fn fetch_catalog_inner(force: bool) -> Result<Vec<JdkRelease>, String> {
+    catalog_cache::load_or_fetch(
+        CATALOG_CACHE_KEY,
+        catalog_cache::CATALOG_TTL,
+        force,
+        fetch_catalog_remote,
+    )
+}
+
 /// 聚合所有活跃主版本的最近 GA，按版本号全局降序、按 id 去重并截断到 [`CATALOG_LIMIT`]。
 ///
 /// 各主版本请求在线程内并发执行；单个主版本失败不影响其他版本，全部失败才返回错误。
-pub fn fetch_catalog() -> Result<Vec<JdkRelease>, String> {
+fn fetch_catalog_remote() -> Result<Vec<JdkRelease>, String> {
     let root = get_json(ADOPTIUM_RELEASES_URL)?;
     let majors = active_majors(&root);
     if majors.is_empty() {

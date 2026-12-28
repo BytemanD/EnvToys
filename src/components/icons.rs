@@ -77,6 +77,13 @@ pub fn icon_settings() -> Icon {
     Icon::new(IconName::Settings).size(px(15.))
 }
 
+/// 操作历史入口图标。
+pub fn icon_history() -> Icon {
+    Icon::new(IconName::FileText).size(px(15.))
+}
+pub fn icon_trash() -> Icon {
+    Icon::new(IconName::Trash)
+}
 pub fn icon_admin() -> Icon {
     Icon::new(IconName::ShieldCheck).size(px(12.))
 }

@@ -103,6 +103,16 @@ impl ServiceConfig {
         self.storage_dir_path().join("apps")
     }
 
+    /// 在线版本目录等临时缓存目录：`<存储目录>/cache`（不使用 APPDATA）。
+    pub fn cache_dir_path(&self) -> PathBuf {
+        self.storage_dir_path().join("cache")
+    }
+
+    /// 应用日志目录：`<存储目录>/logs`。
+    pub fn logs_dir_path(&self) -> PathBuf {
+        self.storage_dir_path().join("logs")
+    }
+
     /// WinSW 可执行文件路径：固定在存储根目录下，缺失时由部署流程自动下载。
     pub fn winsw_exe_path(&self) -> PathBuf {
         self.storage_dir_path().join(crate::core::winsw::WINSW_FILE_NAME)
@@ -258,5 +268,19 @@ mod tests {
             cfg.winsw_exe_path(),
             PathBuf::from("D:\\EnvToys").join(crate::core::winsw::WINSW_FILE_NAME)
         );
+    }
+
+    #[test]
+    fn cache_dir_is_under_configured_storage_dir() {
+        let mut cfg = ServiceConfig::default();
+        cfg.storage_dir = "D:\\EnvToys".into();
+        assert_eq!(cfg.cache_dir_path(), PathBuf::from("D:\\EnvToys\\cache"));
+    }
+
+    #[test]
+    fn logs_dir_is_under_configured_storage_dir() {
+        let mut cfg = ServiceConfig::default();
+        cfg.storage_dir = "D:\\EnvToys".into();
+        assert_eq!(cfg.logs_dir_path(), PathBuf::from("D:\\EnvToys\\logs"));
     }
 }

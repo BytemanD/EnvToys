@@ -139,13 +139,15 @@ fn run_command_inner(
                 error = %err,
                 "failed to spawn external command"
             );
-            return CommandOutput {
+            let output = CommandOutput {
                 command: command_vec,
                 exit_code: None,
                 stdout: String::new(),
                 stderr: err.to_string(),
                 timed_out: false,
             };
+            crate::core::operation_log::record_command_failure(&output);
+            return output;
         }
     };
 
@@ -275,6 +277,14 @@ pub fn spawn_detached(
                 error = %err,
                 "failed to spawn detached external command"
             );
+            crate::core::operation_log::record(
+                program.to_string_lossy().rsplit(['\\', '/']).next().unwrap_or("命令"),
+                "命令失败",
+                "",
+                crate::core::operation_log::OperationOutcome::Error,
+                &format!("无法启动子进程：{err}"),
+                &format!("Command: {}\nerror: {err}", masked_args.join(" ")),
+            );
             false
         }
     }
@@ -316,12 +326,13 @@ fn log_command_result(output: &CommandOutput, nonzero_is_error: bool) {
             stderr = %truncate(&output.stderr, 1024),
             "external command failed"
         );
+        crate::core::operation_log::record_command_failure(output);
     }
 }
 
 /// 参数脱敏：`--secret/token/password/passphrase/key=值` 形态只保留键名，值记 `<redacted>`。
 /// 其余参数原样保留；环境变量值一律不进日志（只记键名）。
-fn mask_arg(arg: &str) -> String {
+pub(crate) fn mask_arg(arg: &str) -> String {
     let Some((key, value)) = arg.split_once('=') else {
         return arg.to_string();
     };

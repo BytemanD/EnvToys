@@ -6,9 +6,13 @@
 
 use std::time::Duration;
 
+use crate::core::catalog_cache;
 use crate::plugins::java::maven::models::{
     MavenRelease, compare_versions, install_id, is_sha512_hex, is_stable_version, version_family,
 };
+
+/// 在线目录缓存键（落在 `<存储目录>/cache`）。
+const CATALOG_CACHE_KEY: &str = "maven-catalog-v1";
 
 pub const ARCHIVE_BASE: &str = "https://archive.apache.org/dist/maven";
 pub const SERIES: &[u32] = &[3, 4];
@@ -98,8 +102,27 @@ fn get_text(url: &str) -> Result<String, String> {
         .map_err(|err| format!("读取目录源响应失败: {err}"))
 }
 
-/// 拉取 3.x / 4.x 两个目录并合并为降序稳定版列表。
+/// 获取在线目录：TTL 内复用 `<存储目录>/cache` 缓存，网络失败回退旧缓存。
 pub fn fetch_catalog() -> Result<Vec<MavenRelease>, String> {
+    fetch_catalog_inner(false)
+}
+
+/// 跳过 TTL 强制重新拉取在线目录。
+pub fn fetch_catalog_fresh() -> Result<Vec<MavenRelease>, String> {
+    fetch_catalog_inner(true)
+}
+
+fn fetch_catalog_inner(force: bool) -> Result<Vec<MavenRelease>, String> {
+    catalog_cache::load_or_fetch(
+        CATALOG_CACHE_KEY,
+        catalog_cache::CATALOG_TTL,
+        force,
+        fetch_catalog_remote,
+    )
+}
+
+/// 拉取 3.x / 4.x 两个目录并合并为降序稳定版列表。
+fn fetch_catalog_remote() -> Result<Vec<MavenRelease>, String> {
     let mut versions: Vec<(String, u32)> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
     for &family in SERIES {

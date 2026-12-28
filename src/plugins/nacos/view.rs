@@ -202,12 +202,23 @@ impl NacosPanel {
     ///
     /// 刷新结果以 SCM 真实状态为准：不用本地过渡态（Starting/Stopping）覆盖
     /// 实时查询到的终态；进行中行的过渡展示由动作轮询按 service_id 单行回写。
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refresh_inner(false, cx);
+    }
+
+    /// 后台自动对账：刷新实例状态但不改写状态栏文案。
+    pub(crate) fn refresh_quiet(&mut self, cx: &mut Context<Self>) {
+        self.refresh_inner(true, cx);
+    }
+
+    fn refresh_inner(&mut self, silent: bool, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
         self.busy = true;
-        self.set_status("正在读取 Nacos 实例…", StatusTone::Working);
+        if !silent {
+            self.set_status("正在读取 Nacos 实例…", StatusTone::Working);
+        }
         cx.notify();
 
         self.cfg = NacosConfig::load();
@@ -228,10 +239,12 @@ impl NacosPanel {
                     }
                 }
                 this.busy = false;
-                this.set_status(
-                    format!("共 {} 个 Nacos 实例", this.instances.len()),
-                    StatusTone::Info,
-                );
+                if !silent {
+                    this.set_status(
+                        format!("共 {} 个 Nacos 实例", this.instances.len()),
+                        StatusTone::Info,
+                    );
+                }
                 // 通知 DataTable 重新渲染；行数据由 delegate 通过 WeakEntity 回读 NacosPanel。
                 let _ = this.table_state.update(cx, |table, cx| {
                     table.refresh(cx);
@@ -305,16 +318,25 @@ impl NacosPanel {
                 this.pending = None;
                 match result {
                     Ok(instance) => {
-                        this.set_status(
-                            format!(
-                                "已部署 Nacos {}（{}）",
-                                instance.version, instance.service_id
-                            ),
-                            StatusTone::Success,
+                        let summary = format!(
+                            "已部署 Nacos {}（{}）",
+                            instance.version, instance.service_id
                         );
+                        crate::core::operation_log::record_outcome(
+                            "Nacos",
+                            "部署",
+                            &instance.service_id,
+                            true,
+                            &summary,
+                            &instance.install_dir,
+                        );
+                        this.set_status(summary, StatusTone::Success);
                         this.refresh(cx);
                     }
                     Err(err) => {
+                        crate::core::operation_log::record_outcome(
+                            "Nacos", "部署", "", false, "部署失败", &err,
+                        );
                         this.set_status(format!("部署失败：{err}"), StatusTone::Error);
                         cx.notify();
                     }
@@ -416,10 +438,26 @@ impl NacosPanel {
                     this.row_action = None;
                     let verb = action.label();
                     if output.success() {
-                        this.set_status(format!("{verb} {service_id} 完成"), StatusTone::Success);
+                        let summary = format!("{verb} {service_id} 完成");
+                        crate::core::operation_log::record_outcome(
+                            "Nacos", verb, &service_id, true, &summary, "",
+                        );
+                        this.set_status(summary, StatusTone::Success);
                     } else {
-                        let summary = first_line(&output.summary());
-                        this.set_status(format!("{verb} {service_id}：{summary}"), StatusTone::Error);
+                        let detail = output.summary();
+                        let summary_text = first_line(&detail);
+                        crate::core::operation_log::record_outcome(
+                            "Nacos",
+                            verb,
+                            &service_id,
+                            false,
+                            &format!("{verb} {service_id}：{summary_text}"),
+                            &detail,
+                        );
+                        this.set_status(
+                            format!("{verb} {service_id}：{summary_text}"),
+                            StatusTone::Error,
+                        );
                     }
                     cx.notify();
                     this.refresh(cx);
@@ -509,7 +547,11 @@ impl NacosPanel {
                 match action {
                     InstanceAction::Start => match final_status {
                         ServiceStatus::Running => {
-                            this.set_status(format!("启动 {service_id} 完成"), StatusTone::Success)
+                            let msg = format!("启动 {service_id} 完成");
+                            crate::core::operation_log::record_outcome(
+                                "Nacos", "启动", &service_id, true, &msg, "",
+                            );
+                            this.set_status(msg, StatusTone::Success)
                         }
                         ServiceStatus::Stopped => {
                             let reason = if !detail_summary.is_empty() {
@@ -517,13 +559,20 @@ impl NacosPanel {
                             } else {
                                 "服务未进入运行状态".to_string()
                             };
+                            crate::core::operation_log::record_outcome(
+                                "Nacos", "启动", &service_id, false, &reason, &detail_summary,
+                            );
                             this.set_status(format!("启动失败：{reason}"), StatusTone::Error)
                         }
                         _ => this.set_status("启动超时，服务可能仍在启动中", StatusTone::Warning),
                     },
                     InstanceAction::Stop => match final_status {
                         ServiceStatus::Stopped => {
-                            this.set_status(format!("关闭 {service_id} 完成"), StatusTone::Success)
+                            let msg = format!("关闭 {service_id} 完成");
+                            crate::core::operation_log::record_outcome(
+                                "Nacos", "关闭", &service_id, true, &msg, "",
+                            );
+                            this.set_status(msg, StatusTone::Success)
                         }
                         ServiceStatus::Running => this.set_status(
                             format!("关闭未完成，{service_id} 仍在运行"),
@@ -631,8 +680,19 @@ impl NacosPanel {
             let updated = this.update(cx, |this, cx| {
                 this.row_action = None;
                 match result {
-                    Ok(_) => this.set_status(format!("已删除 {service_id}"), StatusTone::Success),
-                    Err(err) => this.set_status(format!("删除失败：{err}"), StatusTone::Error),
+                    Ok(_) => {
+                        let msg = format!("已删除 {service_id}");
+                        crate::core::operation_log::record_outcome(
+                            "Nacos", "删除实例", &service_id, true, &msg, "",
+                        );
+                        this.set_status(msg, StatusTone::Success)
+                    }
+                    Err(err) => {
+                        crate::core::operation_log::record_outcome(
+                            "Nacos", "删除实例", &service_id, false, "删除失败", &err,
+                        );
+                        this.set_status(format!("删除失败：{err}"), StatusTone::Error)
+                    }
                 }
                 cx.notify();
                 this.refresh(cx);

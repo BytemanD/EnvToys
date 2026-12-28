@@ -121,7 +121,7 @@ impl MysqlPanel {
                 .ghost()
                 .icon(icons::icon_refresh())
                 .disabled(busy || self.catalog_loading || self.busy)
-                .on_click(cx.listener(|this, _, _, cx| this.refresh_current(cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.refresh_current_force(cx))),
         );
 
         let query = self.version_query.read(cx).value().trim().to_string();

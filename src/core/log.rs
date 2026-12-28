@@ -1,6 +1,7 @@
 //! 标准日志初始化：`tracing` 门面 + `tracing-subscriber` 文件层，按日期滚动落盘。
 //!
-//! - 日志文件落在 [`AppPaths::logs_dir()`] 下，前缀 `envtoys`、后缀 `log`，按天滚动；
+//! - 日志文件落在应用配置「存储目录」的 `logs/` 下（[`ServiceConfig::logs_dir_path()`]），
+//!   前缀 `envtoys`、后缀 `log`，按天滚动；未配置时回退默认配置目录下的 `logs/`；
 //! - 级别由 `ENVTOYS_LOG` 覆盖（trace/debug/info/warn/error），默认 debug 构建走
 //!   DEBUG、release 构建走 INFO；
 //! - 重复初始化（测试 / 二次调用）静默忽略，不影响启动；
@@ -16,7 +17,7 @@ use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::layer;
 use tracing_subscriber::prelude::*;
 
-use crate::core::paths::AppPaths;
+use crate::core::service_config::ServiceConfig;
 
 /// 日志文件名前缀；日期落在前缀与后缀之间。
 const LOG_PREFIX: &str = "envtoys";
@@ -27,8 +28,7 @@ const LOG_SUFFIX: &str = "log";
 ///
 /// 应在 GPUI 初始化之前调用；多次调用不会 panic。
 pub fn init() {
-    let paths = AppPaths::discover();
-    let logs_dir = paths.logs_dir();
+    let logs_dir = ServiceConfig::load().logs_dir_path();
     let _ = std::fs::create_dir_all(&logs_dir);
 
     // 文件名格式 `envtoys.YYYY-MM-DD.log`：前缀在前、日期居中、后缀在后。

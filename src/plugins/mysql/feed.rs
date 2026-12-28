@@ -11,6 +11,11 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::core::catalog_cache;
+
+const VERSIONS_CACHE_KEY: &str = "mysql-versions-v1";
+const CHECKSUMS_CACHE_KEY: &str = "mysql-checksums-v1";
+
 /// Anitya（Fedora release-monitoring）的 community-mysql 项目版本 API。
 pub const ANITYA_VERSIONS_URL: &str = "https://release-monitoring.org/api/v2/versions/?project_id=334";
 /// 社区维护的 Windows 客户端压缩包 SHA-256 清单（覆盖各系列最新版）。
@@ -70,8 +75,26 @@ fn get_text(url: &str) -> Result<String, String> {
         .map_err(|err| format!("读取目录源响应失败: {err}"))
 }
 
-/// 拉取在线稳定版本列表（按版本降序）。
+/// 拉取在线稳定版本列表（按版本降序）；复用 `<存储目录>/cache`，断网回退旧缓存。
 pub fn fetch_versions() -> Result<Vec<String>, String> {
+    fetch_versions_inner(false)
+}
+
+/// 跳过 TTL 强制刷新版本列表。
+pub fn fetch_versions_fresh() -> Result<Vec<String>, String> {
+    fetch_versions_inner(true)
+}
+
+fn fetch_versions_inner(force: bool) -> Result<Vec<String>, String> {
+    catalog_cache::load_or_fetch(
+        VERSIONS_CACHE_KEY,
+        catalog_cache::CATALOG_TTL,
+        force,
+        fetch_versions_remote,
+    )
+}
+
+fn fetch_versions_remote() -> Result<Vec<String>, String> {
     let body = get_text(ANITYA_VERSIONS_URL)?;
     let root: Value =
         serde_json::from_str(&body).map_err(|err| format!("解析目录源响应失败: {err}"))?;
@@ -163,11 +186,28 @@ pub fn download_candidates(version: &str) -> Vec<String> {
     ]
 }
 
-/// 拉取 Windows 离线包的 SHA-256 清单；网络失败时返回空表，不影响版本目录使用。
+/// 拉取 Windows 离线包的 SHA-256 清单；复用 `<存储目录>/cache`，失败回退旧缓存。
 pub fn fetch_checksums() -> HashMap<String, String> {
-    get_text(CHECKSUMS_URL)
-        .map(|text| parse_checksums(&text))
-        .unwrap_or_default()
+    fetch_checksums_inner(false)
+}
+
+/// 跳过 TTL 强制刷新校验清单。
+pub fn fetch_checksums_fresh() -> HashMap<String, String> {
+    fetch_checksums_inner(true)
+}
+
+fn fetch_checksums_inner(force: bool) -> HashMap<String, String> {
+    catalog_cache::load_or_fetch(
+        CHECKSUMS_CACHE_KEY,
+        catalog_cache::CHECKSUMS_TTL,
+        force,
+        fetch_checksums_remote,
+    )
+    .unwrap_or_default()
+}
+
+fn fetch_checksums_remote() -> Result<HashMap<String, String>, String> {
+    get_text(CHECKSUMS_URL).map(|text| parse_checksums(&text))
 }
 
 /// 解析 `<sha256> <url>` 清单，按压缩包文件名索引。

@@ -1,13 +1,11 @@
 //! 应用偏好面板：主题模式、强调配色与通用服务运行环境配置，持久化到 SQLite 并即时应用。
 
 use gpui_kit::component::theme::{Theme, ThemeMode};
-use gpui_kit::component::{Sizable, button::Button, h_flex};
-use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, SharedString, WeakEntity, Window, px};
+use gpui_kit::component::{button::Button};
+use gpui_kit::{Context, SharedString, WeakEntity, Window};
 
 use crate::app::apply_neutral_palette;
-use crate::components::design::SPACE_2;
-use crate::components::typography::caption;
+use crate::components::icons;
 use crate::core::paths::AppPaths;
 use crate::core::preferences::{
     PreferencesStore, PrefThemeMode, accent_palette, apply_accent,
@@ -126,36 +124,19 @@ impl PreferencesPanel {
     }
 }
 
-/// 路径行：只读路径文本 + 标准选择按钮；回调回填到偏好面板实体。
-pub(crate) fn service_path_row(
-    value: String,
-    button_label: &str,
+/// 标准选择目录按钮；回调回填到偏好面板实体。
+pub(crate) fn service_pick_button(
     field: ServiceField,
     id: &'static str,
     weak: WeakEntity<PreferencesPanel>,
-) -> AnyElement {
-    h_flex()
-        .gap(px(SPACE_2))
-        .items_center()
-        .child(caption(placeholder_or(&value)).flex_1())
-        .child(
-            Button::new(id)
-                .outline()
-                .small()
-                .label(button_label)
-                .on_click(move |_event, _window, cx| {
-                    if let Some(this) = weak.upgrade() {
-                        this.update(cx, |this, cx| this.pick_service(field, cx));
-                    }
-                }),
-        )
-        .into_any_element()
-}
-
-fn placeholder_or(value: &str) -> String {
-    if value.trim().is_empty() {
-        "—".into()
-    } else {
-        value.to_string()
-    }
+) -> Button {
+    Button::new(id)
+        .outline()
+        .icon(icons::icon_folder())
+        .label("选择目录")
+        .on_click(move |_event, _window, cx| {
+            if let Some(this) = weak.upgrade() {
+                this.update(cx, |this, cx| this.pick_service(field, cx));
+            }
+        })
 }

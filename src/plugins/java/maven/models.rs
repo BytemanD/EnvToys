@@ -3,10 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-
+use serde::{Deserialize, Serialize};
 
 /// 一条可安装的 Maven 归档（Apache 官方归档或用户挑选的本地 zip）。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MavenRelease {
     /// 稳定标识，如 `apache-maven-3.9.16`。
     pub id: String,

@@ -6,6 +6,8 @@
 
 use gpui_kit::component::input::{AnyInputState, Input, InputEvent, InputState};
 
+use std::time::Duration;
+
 use gpui_kit::component::sidebar::{
     Sidebar, SidebarCollapsible, SidebarFooter, SidebarGroup, SidebarItem, SidebarMenu,
     SidebarMenuItem,
@@ -13,13 +15,15 @@ use gpui_kit::component::sidebar::{
 use gpui_kit::component::{
     ActiveTheme as _, Selectable, Sizable, StyledExt as _, TitleBar, h_flex, tag::Tag, v_flex,
 };
-use gpui_kit::{AnyElement, Context, Entity, KeyDownEvent, Subscription, Window, div, px};
+use gpui_kit::{AnyElement, Context, Entity, KeyDownEvent, Subscription, Task, Window, div, px};
 use gpui_kit::prelude::*;
 
+use crate::app::operation_history::OperationHistoryPanel;
 use crate::app::preferences::PreferencesPanel;
 use crate::components::icons;
 use crate::components::typography::{caption, title};
 use crate::app::settings::SettingsPanel;
+use crate::core::auto_refresh;
 use crate::core::elevation::is_elevated;
 use crate::core::module_prefs::{ModulePref, ModulePrefStore, ModulePrefsState};
 use crate::core::paths::AppPaths;
@@ -36,14 +40,18 @@ use crate::plugins::registry;
 pub struct Workbench {
     selected: String,
     show_settings: bool,
+    show_history: bool,
     pip: Entity<PipPanel>,
     /// 其余模块首次切换到时再创建，避免启动时并行执行磁盘/网络扫描。
     nacos: Option<Entity<NacosPanel>>,
     java: Option<Entity<JavaPanel>>,
     mysql: Option<Entity<MysqlPanel>>,
     settings: Entity<SettingsPanel>,
+    history: Entity<OperationHistoryPanel>,
     search_input: Entity<InputState>,
     _search_events: Subscription,
+    /// 定时对账任务；偏好变更或置为关闭时丢弃旧任务即取消。
+    auto_refresh_task: Option<Task<()>>,
     module_store: ModulePrefStore,
     module_prefs: ModulePrefsState,
     search_query: String,
@@ -55,7 +63,10 @@ impl Workbench {
         let pip = cx.new(|cx| PipPanel::new(window, cx));
         let prefs = cx.new(|cx| PreferencesPanel::new(window, cx));
         let workbench_weak = cx.entity().downgrade();
-        let settings = cx.new(|_cx| SettingsPanel::new(prefs.clone(), workbench_weak));
+        let settings = cx.new(|cx| {
+            SettingsPanel::new(prefs.clone(), workbench_weak, cx.weak_entity())
+        });
+        let history = cx.new(|cx| OperationHistoryPanel::new(window, cx));
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模块…"));
         let search_events = cx.subscribe_in(
             &search_input,
@@ -69,31 +80,93 @@ impl Workbench {
         );
         let module_store = ModulePrefStore::new(AppPaths::discover().db_file());
         let module_prefs = sync_module_prefs(&module_store);
-        Self {
+        let mut this = Self {
             selected: "pip".into(),
             show_settings: false,
+            show_history: false,
             pip,
             nacos: None,
             java: None,
             mysql: None,
             settings,
+            history,
             search_input,
             _search_events: search_events,
+            auto_refresh_task: None,
             module_store,
             module_prefs,
             search_query: String::new(),
-        }
+        };
+        this.restart_auto_refresh(cx);
+        this
     }
 
     fn select_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
         self.selected = id.to_string();
         self.show_settings = false;
+        self.show_history = false;
         cx.notify();
     }
 
     fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.show_settings = true;
+        self.show_history = false;
         cx.notify();
+    }
+
+    fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_history = true;
+        self.show_settings = false;
+        self.history.update(cx, |history, cx| history.refresh(window, cx));
+        cx.notify();
+    }
+
+    /// 重新按偏好启动后台定时对账；间隔为 0 时停止轮询。
+    pub(crate) fn restart_auto_refresh(&mut self, cx: &mut Context<Self>) {
+        self.auto_refresh_task = None;
+        let secs = auto_refresh::interval_secs();
+        if secs == 0 {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(secs))
+                    .await;
+                let alive = this.update(cx, |this, cx| this.refresh_visible_loaded(cx));
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        self.auto_refresh_task = Some(task);
+    }
+
+    /// 仅对当前可见且已加载的模块做状态对账，不触发懒加载或网络强制刷新。
+    fn refresh_visible_loaded(&mut self, cx: &mut Context<Self>) {
+        if self.show_settings || self.show_history {
+            return;
+        }
+        match self.selected.as_str() {
+            // Pip 无服务状态需要对账，包列表与版本核对保持按需触发。
+            "pip" => {}
+            "nacos" => {
+                if let Some(panel) = &self.nacos {
+                    panel.update(cx, |panel, cx| panel.refresh_quiet(cx));
+                }
+            }
+            "jdk" | "maven" => {
+                if let Some(panel) = &self.java {
+                    panel.update(cx, |panel, cx| panel.refresh_current(cx));
+                }
+            }
+            "mysql" => {
+                if let Some(panel) = &self.mysql {
+                    panel.update(cx, |panel, cx| panel.refresh_current(cx));
+                }
+            }
+            _ => {}
+        }
     }
 
     fn active_meta(&self) -> PluginMeta {
@@ -114,7 +187,7 @@ impl Workbench {
         if !keystroke.modifiers.control || keystroke.key != "k" {
             return;
         }
-        let handle = if !self.show_settings && self.selected == "pip" {
+        let handle = if !self.show_settings && !self.show_history && self.selected == "pip" {
             self.pip.read(cx).search_focus_handle(cx)
         } else {
             AnyInputState::Input(self.search_input.clone()).focus_handle(cx)
@@ -361,16 +434,25 @@ impl Workbench {
             })
             .collect();
 
+        let history_item = SidebarMenuItem::new("操作历史")
+            .id("nav-history")
+            .icon(icons::icon_history())
+            .active(self.show_history)
+            .on_click(cx.listener(|this, _, window, cx| this.open_history(window, cx)));
         let settings_item = SidebarMenuItem::new("设置")
             .id("nav-settings")
             .icon(icons::icon_settings())
             .active(self.show_settings)
             .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
-        let footer = SidebarFooter::new().selected(self.show_settings).child(
-            settings_item
-                .render("nav-settings", window, cx)
-                .into_any_element(),
-        );
+        let footer = SidebarFooter::new()
+            .selected(self.show_settings || self.show_history)
+            .child(
+                v_flex()
+                    .gap(px(2.))
+                    .child(history_item.render("nav-history", window, cx).into_any_element())
+                    .child(settings_item.render("nav-settings", window, cx).into_any_element())
+                    .into_any_element(),
+            );
 
         Sidebar::new("workbench-sidebar")
             .collapsible(SidebarCollapsible::None)
@@ -413,7 +495,9 @@ impl Workbench {
     }
 
     fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let body = if self.show_settings {
+        let body = if self.show_history {
+            self.history.clone().into_any_element()
+        } else if self.show_settings {
             self.settings.clone().into_any_element()
         } else {
             let meta = self.active_meta();

@@ -166,6 +166,18 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             managed INTEGER NOT NULL DEFAULT 1,
             created_at INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS operation_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at INTEGER NOT NULL,
+            module TEXT NOT NULL,
+            action TEXT NOT NULL,
+            target TEXT NOT NULL,
+            success INTEGER NOT NULL,
+            summary TEXT NOT NULL,
+            detail TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_operation_logs_created ON operation_logs(created_at DESC);
         "#,
     )
 }

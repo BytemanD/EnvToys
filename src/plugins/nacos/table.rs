@@ -128,6 +128,7 @@ impl TableDelegate for NacosTableDelegate {
                 _ => {
                     let weak_main = weak.clone();
                     let weak_more = weak.clone();
+                    let sid_log = instance.service_id.clone();
                     let running = matches!(
                         instance.status,
                         ServiceStatus::Running
@@ -181,9 +182,20 @@ impl TableDelegate for NacosTableDelegate {
                         .xsmall()
                         .label("⋯")
                         .dropdown_menu(move |menu, _window, _cx| {
+                            let weak_log = weak_more.clone();
                             let weak_uninstall = weak_more.clone();
                             let weak_delete = weak_more.clone();
+                            let log_sid = sid_log.clone();
                             let mut menu = menu.min_w(px(120.));
+                            menu = menu.item(
+                                PopupMenuItem::new("查看日志").on_click(move |_event, window, cx| {
+                                    if let Some(panel) = weak_log.upgrade() {
+                                        let _ = panel.update(cx, |panel, cx| {
+                                            panel.open_service_log(&log_sid, window, cx);
+                                        });
+                                    }
+                                }),
+                            );
                             if !not_installed {
                                 menu = menu.item(
                                     PopupMenuItem::new("卸载")

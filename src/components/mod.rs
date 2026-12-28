@@ -9,6 +9,7 @@ pub mod icons;
 pub mod statistic;
 pub mod typography;
 pub mod view_switch;
+pub mod settings_fields;
 
 pub use design::{EmptyState, ListSkeleton, StatusBadge};
 pub use view_switch::{ListViewMode, list_view_switch};
@@ -17,4 +18,7 @@ pub use statistic::StatisticCard;
 pub use typography::{
     InlineTextRow, TextRole, Typography, body, caption, h1, h2, h3, h4, label, muted,
     section_title, subtitle, text, title,
+};
+pub use settings_fields::{
+    ButtonSettingField
 };

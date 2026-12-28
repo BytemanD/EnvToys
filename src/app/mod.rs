@@ -3,7 +3,9 @@
 //! 本层不承载业务逻辑；多模块工作台外壳见 [`workbench`]，各模块界面见
 //! [`crate::plugins`]。
 
+pub mod operation_history;
 pub mod preferences;
+pub mod service_log_dialog;
 pub mod settings;
 pub mod workbench;
 
@@ -157,7 +159,7 @@ pub fn run() {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
-            // 日志先于 GPUI 初始化；文件落盘到应用数据目录，重复初始化静默忽略。
+            // 日志先于 GPUI 初始化；文件落盘到配置的存储目录/logs，重复初始化静默忽略。
             log::init();
             gpui_kit::init(cx);
 

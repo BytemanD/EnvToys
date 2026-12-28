@@ -5,6 +5,25 @@
 use super::*;
 
 impl NacosPanel {
+    /// 查看指定实例的 WinSW stdout / stderr 尾部日志。
+    pub(crate) fn open_service_log(
+        &self,
+        service_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(instance) = self.instances.iter().find(|i| i.service_id == service_id) else {
+            return;
+        };
+        crate::app::service_log_dialog::open_service_log_dialog(
+            "Nacos 服务日志",
+            &instance.service_id,
+            &instance.install_dir,
+            window,
+            cx,
+        );
+    }
+
     /// 删除实例确认弹窗：确认后才卸载服务并删除本地目录。
     pub(crate) fn open_delete_dialog(
         &mut self,

@@ -129,7 +129,7 @@ impl MavenPanel {
                         .ghost()
                         .icon(icons::icon_refresh())
                         .disabled(busy || self.catalog_loading)
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh_current(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_current_force(cx))),
                 );
 
         let has_installed = show_installed && !self.installs.is_empty();

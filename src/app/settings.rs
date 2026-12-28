@@ -6,23 +6,28 @@
 use gpui_kit::component::{
     ActiveTheme as _, Disableable, Sizable, StyledExt as _,
     button::{Button, ButtonVariants},
+    group_box::GroupBoxVariant,
     h_flex,
     setting::{SettingField, SettingGroup, SettingItem, SettingPage, Settings},
     v_flex,
 };
-use gpui_kit::{App, Context, Entity, SharedString, WeakEntity, Window, div, px};
 use gpui_kit::prelude::*;
+use gpui_kit::{App, Context, Entity, SharedString, WeakEntity, Window, div, px};
 
+use crate::components::ButtonSettingField;
 use crate::components::design::{
     RADIUS_LG, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, StatusBadge, card_border, card_shadow,
 };
 use crate::components::typography::{body, caption, muted};
 use crate::{
-    app::preferences::{PreferencesPanel, ServiceField, service_path_row},
+    app::preferences::{PreferencesPanel, ServiceField, service_pick_button},
     components::icons,
 };
 use crate::{
+    // app::settings_fields::ElementField,
     app::workbench::Workbench,
+    core::auto_refresh,
+    core::catalog_cache,
     core::preferences::{ACCENT_PALETTES, PrefThemeMode},
 };
 
@@ -30,11 +35,51 @@ use crate::{
 pub struct SettingsPanel {
     prefs: Entity<PreferencesPanel>,
     workbench: WeakEntity<Workbench>,
+    /// 最近一次清理目录缓存的反馈。
+    cache_message: String,
+    /// 缓存跨 render 复用的按钮字段，保持 click 处理中的 busy 状态。
+    cache_clear_field: ButtonSettingField,
 }
 
 impl SettingsPanel {
-    pub fn new(prefs: Entity<PreferencesPanel>, workbench: WeakEntity<Workbench>) -> Self {
-        Self { prefs, workbench }
+    pub fn new(
+        prefs: Entity<PreferencesPanel>,
+        workbench: WeakEntity<Workbench>,
+        weak_self: WeakEntity<Self>,
+    ) -> Self {
+        let cache_clear_field = ButtonSettingField::new("cache-clear", "清理", {
+            let w = weak_self.clone();
+            move |_, _, cx| {
+                if let Some(e) = w.upgrade() {
+                    e.update(cx, |this, cx| this.clear_cache(cx));
+                }
+            }
+        })
+        .with(|btn| btn.warning().icon(icons::icon_trash()));
+        Self {
+            prefs,
+            workbench,
+            cache_message: String::new(),
+            cache_clear_field,
+        }
+    }
+
+    /// 后台清理目录缓存，期间保持按钮 loading，完成后更新反馈。
+    fn clear_cache(&mut self, cx: &mut Context<Self>) {
+        self.cache_clear_field.set_busy(true);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let removed = cx
+                .background_executor()
+                .spawn(async move { catalog_cache::clear() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.cache_clear_field.set_busy(false);
+                this.cache_message = format!("已清理 {removed} 个缓存文件");
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn mode_options() -> Vec<(SharedString, SharedString)> {
@@ -57,6 +102,10 @@ impl Render for SettingsPanel {
         let prefs = self.prefs.downgrade();
         let prefs_root = prefs.clone();
         let prefs_proxy = prefs.clone();
+        let storage_dir = prefs
+            .upgrade()
+            .map(|e| e.read(cx).storage_dir().to_string())
+            .unwrap_or_default();
 
         let mode_options = Self::mode_options();
         let mode_value = {
@@ -97,6 +146,32 @@ impl Render for SettingsPanel {
         };
 
         let weak = self.workbench.clone();
+        let refresh_options: Vec<(SharedString, SharedString)> = auto_refresh::OPTIONS
+            .iter()
+            .map(|(secs, label)| (secs.to_string().into(), (*label).into()))
+            .collect();
+        let refresh_value = |_app: &App| -> SharedString {
+            let secs = auto_refresh::interval_secs();
+            auto_refresh::OPTIONS
+                .iter()
+                .find(|(v, _)| *v == secs)
+                .map(|(_, label)| SharedString::from(*label))
+                .unwrap_or_else(|| SharedString::from("60 秒"))
+        };
+        let refresh_set = {
+            let w = weak.clone();
+            move |value: SharedString, cx: &mut App| {
+                if let Some((secs, _)) = auto_refresh::OPTIONS
+                    .iter()
+                    .find(|(_, label)| *label == value.as_ref())
+                {
+                    auto_refresh::set_interval_secs(*secs);
+                    if let Some(wb) = w.upgrade() {
+                        wb.update(cx, |wb, cx| wb.restart_auto_refresh(cx));
+                    }
+                }
+            }
+        };
         // 从 Workbench 读取模块列表，构建模块管理行。
         let modules = weak.upgrade().map_or(Vec::new(), |wb| {
             wb.read_with(cx, |wb, _| wb.ordered_modules().clone())
@@ -209,30 +284,29 @@ impl Render for SettingsPanel {
         let settings = Settings::new("envtoys-settings")
             .searchable(false)
             .sidebar_width(px(160.))
+            .with_group_variant(GroupBoxVariant::Fill)
             .page(
                 SettingPage::new("外观")
                     .icon(icons::icon_appearance())
                     .description("主题模式与强调配色；偏好保存到本地数据库。")
                     .group(
-                        SettingGroup::new()
-                            .item(
-                                SettingItem::new(
-                                    "主题色",
-                                    SettingField::dropdown(
-                                        accent_options,
-                                        accent_value,
-                                        accent_set,
-                                    ),
-                                )
-                                .description("覆盖按钮、链接、焦点环等强调色"),
+                        SettingGroup::new().items([
+                            SettingItem::new(
+                                "主题色",
+                                SettingField::dropdown(
+                                    accent_options,
+                                    accent_value,
+                                    accent_set,
+                                ),
                             )
-                            .item(
-                                SettingItem::new(
-                                    "模式",
-                                    SettingField::dropdown(mode_options, mode_value, mode_set),
-                                )
-                                .description("跟随系统时按系统外观自动切换深浅色"),
-                            ),
+                            .description("覆盖按钮、链接、焦点环等强调色"),
+                        SettingItem::new(
+                                "模式",
+                                SettingField::dropdown(mode_options, mode_value, mode_set),
+                            )
+                            .description("跟随系统时按系统外观自动切换深浅色"),
+
+                        ])
                     ),
             )
             .page(
@@ -249,51 +323,63 @@ impl Render for SettingsPanel {
                     )
                     .group(
                         SettingGroup::new()
-                            .title("部署与运行环境")
-                            .item(
+                            .title("存储")
+                            .items([
                                 SettingItem::new(
                                     "存储目录",
-                                    SettingField::render(move |_opts, _window, cx| {
+                                    SettingField::render({
                                         let w = prefs_root.clone();
-                                        let value = w
-                                            .upgrade()
-                                            .map(|e| e.read(cx).storage_dir().to_string())
-                                            .unwrap_or_default();
-                                        service_path_row(
-                                            value,
-                                            "选择目录",
-                                            ServiceField::StorageDir,
-                                            "svc-pick-root",
-                                            w,
-                                        )
+                                        move |_opts, _window, _cx| {
+                                            service_pick_button(
+                                                ServiceField::StorageDir,
+                                                "svc-pick-root",
+                                                w.clone(),
+                                            )
+                                        }
                                     }),
-                                )
-                                .description(
-                                    "应用存储根目录；Nacos、JDK 等服务与模块安装在其 apps 子目录下",
+                                ).description(storage_dir),
+                                SettingItem::new(
+                                    "目录缓存",
+                                    SettingField::element(self.cache_clear_field.clone()),
+                                ).description(catalog_cache::cache_dir().display().to_string()),
+                            ])
+                    )
+                    .group(
+                        SettingGroup::new()
+                        .title("运行")
+                        .items([
+                            SettingItem::new(
+                                "自动状态对账",
+                                SettingField::dropdown(
+                                    refresh_options,
+                                    refresh_value,
+                                    refresh_set,
                                 ),
                             )
-                            .item(
-                                SettingItem::new("GitHub 加速镜像", {
-                                    let w = prefs_proxy.clone();
-                                    SettingField::switch(
-                                        move |app| {
-                                            w.upgrade()
-                                                .map(|e| e.read(app).gh_proxy_enabled())
-                                                .unwrap_or(true)
-                                        },
-                                        move |enabled, cx| {
-                                            if let Some(prefs) = prefs_proxy.upgrade() {
-                                                prefs.update(cx, |p, cx| {
-                                                    p.set_gh_proxy(enabled, cx)
-                                                });
-                                            }
-                                        },
-                                    )
-                                })
-                                .description(
-                                    "从 GitHub Releases 下载归档时优先走加速镜像，失败自动回退原址",
-                                ),
+                            .description(
+                                "定时对账当前可见且已加载模块的本地状态，不改写状态栏；手动刷新会强制请求在线源",
                             ),
+                            SettingItem::new("GitHub 加速镜像", {
+                                let w = prefs_proxy.clone();
+                                SettingField::switch(
+                                    move |app| {
+                                        w.upgrade()
+                                            .map(|e| e.read(app).gh_proxy_enabled())
+                                            .unwrap_or(true)
+                                    },
+                                    move |enabled, cx| {
+                                        if let Some(prefs) = prefs_proxy.upgrade() {
+                                            prefs.update(cx, |p, cx| {
+                                                p.set_gh_proxy(enabled, cx)
+                                            });
+                                        }
+                                    },
+                                )
+                            })
+                            .description(
+                                "从 GitHub Releases 下载归档时优先走加速镜像，失败自动回退原址",
+                            ),
+                        ])
                     ),
             )
             .page(
@@ -305,30 +391,25 @@ impl Render for SettingsPanel {
                             // .title("关于")
                             .items([SettingItem::render(move |_opts, _window, cx: &mut gpui::App| {
                                 let _ = (_opts, _window);
-                                v_flex()
+                                v_flex().items_center()
                                     .gap(px(SPACE_4))
                                     .px(px(SPACE_4))
                                     .py(px(SPACE_5))
-                                    .rounded(px(RADIUS_LG))
-                                    .border_1()
-                                    .border_color(card_border(cx))
-                                    .bg(cx.theme().group_box)
-                                    .shadow(card_shadow(cx))
+                                    // .rounded(px(RADIUS_LG))
+                                    // .border_1()
+                                    // .border_color(card_border(cx))
+                                    // .bg(cx.theme().group_box)
+                                    // .shadow(card_shadow(cx))
+                                    .child(icons::app_logo(cx, 180.))
                                     .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(SPACE_3))
-                                            .child(icons::app_logo(cx, 180.))
-                                            .child(
-                                                StatusBadge::new(
-                                                    concat!("v", env!("CARGO_PKG_VERSION")),
-                                                    cx.theme().accent,
-                                                )
-                                                .into_any_element(),
-                                            ),
+                                        StatusBadge::new(
+                                            concat!("v", env!("CARGO_PKG_VERSION")),
+                                            cx.theme().accent,
+                                        )
+                                        .into_any_element(),
+
                                     )
-                                    .child(muted("桌面开发者基础设施管理器，基于 Rust 和 GPUI Kit 构建"))
+                                    .child(muted("开发者基础设施管理器，基于 Rust 和 GPUI Kit 构建"))
                                     .child(div().h(px(1.)).bg(cx.theme().border))
                                     .child(
                                         div()
@@ -339,12 +420,7 @@ impl Render for SettingsPanel {
                                             .child(muted("github.com/byteman/EnvToys")),
                                     )
                                     .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(SPACE_2))
-                                            .child(caption("© 2026"))
-                                            .child(caption("EnvToys. All rights reserved.")),
+                                        caption("© 2026 EnvToys. All rights reserved.")
                                     )
                                     .into_any_element()
                             })]),

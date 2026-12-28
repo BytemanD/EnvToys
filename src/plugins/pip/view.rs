@@ -359,10 +359,21 @@ impl PipPanel {
                         this.packages.clear();
                         this.clear_package_selection();
                         this.refresh_table(cx);
-                        this.set_status(format!("已导入环境：{name}"), StatusTone::Info);
+                        let msg = format!("已导入环境：{name}");
+                        crate::core::operation_log::record_success(
+                            "Pip", "导入环境", &path, &msg,
+                        );
+                        this.set_status(msg, StatusTone::Info);
                         this.load_packages(cx);
                     }
                     Err(err) => {
+                        crate::core::operation_log::record_failure(
+                            "Pip",
+                            "导入环境",
+                            &dir.to_string_lossy(),
+                            "导入环境失败",
+                            &err,
+                        );
                         this.set_status(err, StatusTone::Error);
                         cx.notify();
                     }
@@ -387,6 +398,7 @@ impl PipPanel {
         cx.notify();
 
         let service = self.env_service.clone();
+        let env_path = env.python_path.clone();
         cx.spawn(async move |this, cx| {
             let envs = cx
                 .background_executor()
@@ -403,7 +415,11 @@ impl PipPanel {
                 this.clear_package_selection();
                 this.refresh_table(cx);
                 this.busy = false;
-                this.set_status(format!("已移除环境：{}", env.name), StatusTone::Info);
+                let msg = format!("已移除环境：{}", env.name);
+                crate::core::operation_log::record_success(
+                    "Pip", "移除环境", &env_path, &msg,
+                );
+                this.set_status(msg, StatusTone::Info);
                 if this.selected_env.is_some() {
                     this.load_packages(cx);
                 } else {
@@ -560,11 +576,23 @@ impl PipPanel {
             let _ = this.update(cx, |this, cx| {
                 this.installing = None;
                 if output.success() {
-                    this.set_status(format!("安装完成：{spec_label}"), StatusTone::Info);
+                    let msg = format!("安装完成：{spec_label}");
+                    crate::core::operation_log::record_success(
+                        "Pip", "安装", &spec_label, &msg,
+                    );
+                    this.set_status(msg, StatusTone::Info);
                     this.load_packages(cx);
                 } else {
+                    let detail = output.summary();
+                    crate::core::operation_log::record_failure(
+                        "Pip",
+                        "安装",
+                        &spec_label,
+                        &format!("安装失败：{}", first_line(&detail)),
+                        &detail,
+                    );
                     this.set_status(
-                        format!("安装失败：{}", first_line(&output.summary())),
+                        format!("安装失败：{}", first_line(&detail)),
                         StatusTone::Error,
                     );
                     cx.notify();
@@ -606,8 +634,16 @@ impl PipPanel {
             let _ = this.update(cx, |this, cx| {
                 this.upgrading = None;
                 if !output.success() {
+                    let detail = output.summary();
+                    crate::core::operation_log::record_failure(
+                        "Pip",
+                        "升级",
+                        &read_pkg,
+                        &format!("升级失败：{}", first_line(&detail)),
+                        &detail,
+                    );
                     this.set_status(
-                        format!("升级失败：{}", first_line(&output.summary())),
+                        format!("升级失败：{}", first_line(&detail)),
                         StatusTone::Error,
                     );
                     cx.notify();
@@ -627,7 +663,9 @@ impl PipPanel {
                             local.location = row.location.clone();
                         }
                     }
-                    this.set_status(format!("升级完成：{read_pkg}"), StatusTone::Info);
+                    let msg = format!("升级完成：{read_pkg}");
+                    crate::core::operation_log::record_success("Pip", "升级", &read_pkg, &msg);
+                    this.set_status(msg, StatusTone::Info);
                 } else {
                     this.set_status(
                         format!("升级完成：{read_pkg}（版本回读失败）"),
@@ -682,11 +720,21 @@ impl PipPanel {
             let _ = this.update(cx, |this, cx| {
                 this.installing = None;
                 if output.success() {
-                    this.set_status(format!("已卸载：{pkg_label}"), StatusTone::Info);
+                    let msg = format!("已卸载：{pkg_label}");
+                    crate::core::operation_log::record_success("Pip", "卸载", &pkg_label, &msg);
+                    this.set_status(msg, StatusTone::Info);
                     this.load_packages(cx);
                 } else {
+                    let detail = output.summary();
+                    crate::core::operation_log::record_failure(
+                        "Pip",
+                        "卸载",
+                        &pkg_label,
+                        &format!("卸载失败：{}", first_line(&detail)),
+                        &detail,
+                    );
                     this.set_status(
-                        format!("卸载失败：{}", first_line(&output.summary())),
+                        format!("卸载失败：{}", first_line(&detail)),
                         StatusTone::Error,
                     );
                     cx.notify();
@@ -711,8 +759,16 @@ impl PipPanel {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match saved {
-                    Ok(_) => this.set_status("uv 配置已保存", StatusTone::Info),
+                    Ok(_) => {
+                        crate::core::operation_log::record_success(
+                            "Pip", "uv 配置", "", "uv 配置已保存",
+                        );
+                        this.set_status("uv 配置已保存", StatusTone::Info)
+                    }
                     Err(err) => {
+                        crate::core::operation_log::record_failure(
+                            "Pip", "uv 配置", "", "uv 配置保存失败", &err,
+                        );
                         this.set_status(format!("uv 配置保存失败：{err}"), StatusTone::Error)
                     }
                 }
