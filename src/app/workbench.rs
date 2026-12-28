@@ -393,7 +393,7 @@ impl Workbench {
             .into_any_element()
     }
 
-    /// 标准 Sidebar：header 真实 Input，主体分组菜单，footer 放置设置条目。
+    /// 标准 Sidebar：header 真实 Input，主体分组菜单（含操作历史），footer 仅放置设置条目。
     fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // 侧栏按固定分组收纳可见模块；搜索过滤后为空的分组整组隐藏。
         const GROUP_ORDER: [&str; 3] = [GROUP_RUNTIME, GROUP_MIDDLEWARE, GROUP_STORAGE];
@@ -409,13 +409,13 @@ impl Workbench {
             }
         }
 
-        let groups: Vec<SidebarGroup<SidebarMenu>> = buckets
+        let mut groups: Vec<SidebarGroup<SidebarMenu>> = buckets
             .into_iter()
             .filter(|(_, metas)| !metas.is_empty())
             .map(|(label, metas)| {
                 let mut menu = SidebarMenu::new();
                 for meta in metas {
-                    let selected = !self.show_settings && self.selected == meta.id;
+                    let selected = !self.show_settings && !self.show_history && self.selected == meta.id;
                     let id = meta.id;
                     let mut item = SidebarMenuItem::new(meta.name)
                         .id(id)
@@ -434,25 +434,26 @@ impl Workbench {
             })
             .collect();
 
+        // 操作历史归入普通分组菜单，选中态由条目自身呈现，不与 Footer 的整块高亮耦合。
         let history_item = SidebarMenuItem::new("操作历史")
             .id("nav-history")
             .icon(icons::icon_history())
             .active(self.show_history)
             .on_click(cx.listener(|this, _, window, cx| this.open_history(window, cx)));
+        groups.push(
+            SidebarGroup::new("系统")
+                .child(SidebarMenu::new().child(history_item)),
+        );
+
         let settings_item = SidebarMenuItem::new("设置")
             .id("nav-settings")
             .icon(icons::icon_settings())
             .active(self.show_settings)
             .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
+        // Footer 只放一个条目，容器级 selected/hover 恰好对应「设置」这一个目标。
         let footer = SidebarFooter::new()
-            .selected(self.show_settings || self.show_history)
-            .child(
-                v_flex()
-                    .gap(px(2.))
-                    .child(history_item.render("nav-history", window, cx).into_any_element())
-                    .child(settings_item.render("nav-settings", window, cx).into_any_element())
-                    .into_any_element(),
-            );
+            .selected(self.show_settings)
+            .child(settings_item.render("nav-settings", window, cx).into_any_element());
 
         Sidebar::new("workbench-sidebar")
             .collapsible(SidebarCollapsible::None)
@@ -512,6 +513,7 @@ impl Workbench {
             .flex_1()
             .min_h_0()
             .size_full()
+            .p_2()
             .overflow_hidden()
             .child(body)
             .into_any_element()

@@ -16,7 +16,7 @@ use gpui_kit::{App, Context, Entity, SharedString, WeakEntity, Window, div, px};
 
 use crate::components::ButtonSettingField;
 use crate::components::design::{
-    RADIUS_LG, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_5, StatusBadge, card_border, card_shadow,
+    SPACE_1, SPACE_2, SPACE_4, SPACE_5, StatusBadge,
 };
 use crate::components::typography::{body, caption, muted};
 use crate::{

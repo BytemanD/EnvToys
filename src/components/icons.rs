@@ -100,7 +100,9 @@ pub fn icon_refresh() -> Icon {
 pub fn icon_folder() -> Icon {
     Icon::new(IconName::Folder)
 }
-
+pub fn icon_checked() -> Icon {
+    Icon::new(IconName::Check).size(px(14.))
+}
 /// 行内「已安装」打勾，颜色由调用方按主题 success 设置。
 pub fn icon_installed_check() -> Icon {
     Icon::new(IconName::Check).size(px(14.))
@@ -118,7 +120,9 @@ pub fn icon_stopped() -> Icon {
 pub fn icon_archive() -> Icon {
     Icon::new(IconName::Archive)
 }
-
+pub fn icon_filter() -> Icon {
+    Icon::new(IconName::Funnel)
+}
 pub fn icon_mysql_pure() -> Icon {
     Icon::default()
         .text_color(rgb(0x00546b))

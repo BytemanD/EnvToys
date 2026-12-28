@@ -4,6 +4,7 @@
 //! [`crate::plugins`]。
 
 pub mod operation_history;
+mod operation_history_table;
 pub mod preferences;
 pub mod service_log_dialog;
 pub mod settings;
