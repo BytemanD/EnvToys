@@ -2,37 +2,40 @@
 //!
 //! 该视图自成实体，弹窗内容只是它的宿主，因此搜索进度、结果与安装状态都能独立刷新。
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use std::collections::BTreeSet;
+
+use gpui_kit::component::input::{AnyInputState, Input, InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable, Sizable, button::{Button, ButtonVariants as _}, h_flex,
+    ActiveTheme as _, Disableable, Sizable, WindowExt as _, button::{Button, ButtonVariants as _}, h_flex,
     spinner::Spinner, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Subscription, WeakEntity, Window, div, px};
 
-use crate::components::design::{EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, StatusTone, TopProgress};
+use crate::components::design::{EmptyState, ListSkeleton, RADIUS_SM, SPACE_2, SPACE_3, StatusTone, TopProgress};
 use crate::components::typography::{caption, muted};
+use crate::core::task_center::TaskCenter;
 use crate::core::operation_log;
 use crate::plugins::agent_skill::feed;
 use crate::plugins::agent_skill::models::SkillSearchItem;
 use crate::plugins::agent_skill::service::AgentSkillService;
 use crate::plugins::agent_skill::table::{OnlineTableDelegate, folder_name, install_key};
-use crate::plugins::agent_skill::view::AgentSkillPanel;
+use crate::plugins::agent_skill::view::{AgentSkillPanel, skill_task_key};
 
 pub(crate) struct SkillSearchView {
     panel: WeakEntity<AgentSkillPanel>,
+    tasks: Entity<TaskCenter>,
     search_input: Entity<InputState>,
     _search_events: Subscription,
     table_state: Entity<TableState<OnlineTableDelegate>>,
     rows: Vec<SkillSearchItem>,
     installed: Vec<String>,
-    pending: Option<String>,
+    pending: BTreeSet<String>,
     loading: bool,
     error: Option<String>,
     searched: bool,
-    status: String,
-    status_tone: StatusTone,
 }
 
 impl SkillSearchView {
@@ -40,6 +43,7 @@ impl SkillSearchView {
     /// 否则会在面板 `update` 期间触发 gpui 的 double lease panic。
     pub fn new(
         panel: WeakEntity<AgentSkillPanel>,
+        tasks: Entity<TaskCenter>,
         installed: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -60,20 +64,22 @@ impl SkillSearchView {
                 }
             },
         );
+        // 打开即聚焦搜索框：Enter 才能直接触发搜索，而不是落到底层弹窗上。
+        let focus = AnyInputState::Input(search_input.clone()).focus_handle(cx);
+        window.focus(&focus, cx);
 
         Self {
             panel,
+            tasks,
             search_input,
             _search_events,
             table_state,
             rows: Vec::new(),
             installed,
-            pending: None,
+            pending: BTreeSet::new(),
             loading: false,
             error: None,
             searched: false,
-            status: "输入关键词后按回车，从 skills.sh 搜索在线 Skill".into(),
-            status_tone: StatusTone::Info,
         }
     }
 
@@ -81,12 +87,12 @@ impl SkillSearchView {
         self.rows.clone()
     }
 
-    pub(crate) fn is_busy(&self) -> bool {
-        self.pending.is_some() || self.loading
-    }
-
-    pub(crate) fn pending_key(&self) -> Option<String> {
-        self.pending.clone()
+    pub(crate) fn is_installing(&self, item: &SkillSearchItem, cx: &gpui_kit::App) -> bool {
+        self.pending.contains(&install_key(item))
+            || self
+                .tasks
+                .read(cx)
+                .has_active(&skill_task_key(&folder_name(item)))
     }
 
     pub(crate) fn is_installed(&self, folder: &str) -> bool {
@@ -95,16 +101,27 @@ impl SkillSearchView {
             .any(|name| name.eq_ignore_ascii_case(folder))
     }
 
-    fn set_status(&mut self, text: impl Into<String>, tone: StatusTone) {
-        self.status = text.into();
-        self.status_tone = tone;
-    }
-
     fn refresh_table(&mut self, cx: &mut Context<Self>) {
         let _ = self.table_state.update(cx, |table, cx| table.refresh(cx));
     }
 
-    /// 执行搜索：空关键词时不发请求，只提示输入。
+    /// 结果状态统一回写到面板状态栏：弹窗关闭后仍能在面板看到安装结果。
+    fn report_to_panel(
+        panel: &WeakEntity<AgentSkillPanel>,
+        text: impl Into<String>,
+        tone: StatusTone,
+        cx: &mut gpui_kit::App,
+    ) {
+        if let Some(panel) = panel.upgrade() {
+            let text = text.into();
+            let _ = panel.update(cx, |panel, cx| {
+                panel.set_status(text, tone);
+                cx.notify();
+            });
+        }
+    }
+
+    /// 执行搜索：空关键词不请求网络。
     pub(crate) fn search(&mut self, cx: &mut Context<Self>) {
         if self.loading {
             return;
@@ -112,13 +129,10 @@ impl SkillSearchView {
         let query = self.search_input.read(cx).text().to_string();
         let query = query.trim().to_string();
         if query.is_empty() {
-            self.set_status("请输入关键词后再搜索", StatusTone::Warning);
-            cx.notify();
             return;
         }
         self.loading = true;
         self.error = None;
-        self.set_status(format!("正在搜索「{query}」..."), StatusTone::Working);
         cx.notify();
 
         let task_query = query.clone();
@@ -131,16 +145,16 @@ impl SkillSearchView {
                 this.loading = false;
                 match result {
                     Ok(skills) => {
-                        let count = skills.len();
+                        // 结果按安装量从高到低排，最常用的排在最前面。
+                        let mut skills = skills;
+                        skills.sort_by(|a, b| b.installs.cmp(&a.installs));
                         this.rows = skills;
                         this.searched = true;
-                        this.set_status(format!("「{query}」共 {count} 个结果"), StatusTone::Info);
                     }
                     Err(err) => {
                         this.rows.clear();
                         this.searched = true;
-                        this.error = Some(err.clone());
-                        this.set_status(format!("搜索失败：{err}"), StatusTone::Error);
+                        this.error = Some(err);
                     }
                 }
                 this.refresh_table(cx);
@@ -157,68 +171,112 @@ impl SkillSearchView {
         self.rows.clear();
         self.searched = false;
         self.error = None;
-        self.set_status("输入关键词后按回车，从 skills.sh 搜索在线 Skill", StatusTone::Info);
         self.refresh_table(cx);
         cx.notify();
     }
 
-    /// 安装在线结果；成功后同步面板的已安装列表。
-    pub(crate) fn install(&mut self, item: SkillSearchItem, cx: &mut Context<Self>) {
-        if self.is_busy() {
-            return;
-        }
+    /// 安装在线结果：按 Skill 加锁，不同 Skill 可并行；终态回写面板并进入任务中心。
+    pub(crate) fn install(&mut self, item: SkillSearchItem, window: &mut Window, cx: &mut Context<Self>) {
         let folder = folder_name(&item);
+        let pending_key = install_key(&item);
+        let key = skill_task_key(&folder);
         if self.is_installed(&folder) {
-            self.set_status(format!("{folder} 已安装，未执行覆盖"), StatusTone::Info);
-            cx.notify();
+            Self::report_to_panel(
+                &self.panel,
+                format!("{folder} 已安装，未覆盖"),
+                StatusTone::Info,
+                cx,
+            );
             return;
         }
-        self.pending = Some(install_key(&item));
-        self.set_status(
+        if self.pending.contains(&pending_key) || self.tasks.read(cx).has_active(&key) {
+            Self::report_to_panel(
+                &self.panel,
+                format!("{folder} 已有任务在进行中"),
+                StatusTone::Warning,
+                cx,
+            );
+            return;
+        }
+
+        let task_id = self.tasks.update(cx, |tasks, cx| {
+            tasks.start("Agent Skill", format!("安装 {folder}"), key, cx)
+        });
+        self.pending.insert(pending_key.clone());
+        Self::report_to_panel(
+            &self.panel,
             format!("正在安装 {folder}（来源 {}）...", item.source),
             StatusTone::Working,
+            cx,
         );
         cx.notify();
 
         let panel = self.panel.clone();
-        cx.spawn(async move |this, cx| {
+        let tasks = self.tasks.clone();
+        cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { AgentSkillService::default().install(&item) })
                 .await;
+            let outcome = match &result {
+                Ok(installed) => {
+                    operation_log::record_success(
+                        "Agent Skill",
+                        "安装",
+                        &installed.name,
+                        &format!(
+                            "从 {} 安装到 {}",
+                            installed.source.as_deref().unwrap_or(""),
+                            installed.path.display()
+                        ),
+                    );
+                    format!("已安装 {}", installed.name)
+                }
+                Err(err) => {
+                    operation_log::record_failure(
+                        "Agent Skill",
+                        "安装",
+                        &folder,
+                        &format!("安装 {folder} 失败：{err}"),
+                        err,
+                    );
+                    format!("安装 {folder} 失败：{err}")
+                }
+            };
+            let ok = result.is_ok();
+            tasks.update(cx, |tasks, cx| {
+                if ok {
+                    tasks.succeed(task_id, outcome.clone(), cx);
+                } else {
+                    tasks.fail(task_id, outcome.clone(), cx);
+                }
+            });
+            let _ = cx.update(|window, cx| {
+                window.push_notification(
+                    if ok {
+                        Notification::success(outcome.clone())
+                    } else {
+                        Notification::error(outcome.clone())
+                    },
+                    cx,
+                );
+                // 弹窗可能已经关闭：面板状态与列表刷新不能依赖搜索视图仍然存活。
+                Self::report_to_panel(
+                    &panel,
+                    outcome,
+                    if ok { StatusTone::Success } else { StatusTone::Error },
+                    cx,
+                );
+                if ok {
+                    if let Some(panel) = panel.upgrade() {
+                        let _ = panel.update(cx, |panel, cx| panel.reload_installed(cx));
+                    }
+                }
+            });
             let _ = this.update(cx, |this, cx| {
-                this.pending = None;
-                match result {
-                    Ok(installed) => {
-                        operation_log::record_success(
-                            "Agent Skill",
-                            "安装",
-                            &installed.name,
-                            &format!(
-                                "从 {} 安装到 {}",
-                                installed.source.as_deref().unwrap_or(""),
-                                installed.path.display()
-                            ),
-                        );
-                        this.installed.push(installed.folder.clone());
-                        this.set_status(
-                            format!("已安装 {} → {}", installed.name, installed.path.display()),
-                            StatusTone::Success,
-                        );
-                        if let Some(panel) = panel.upgrade() {
-                            let _ = panel.update(cx, |panel, cx| panel.reload_installed(cx));
-                        }
-                    }
-                    Err(err) => {
-                        operation_log::record_failure(
-                            "Agent Skill",
-                            "安装",
-                            &folder,
-                            &format!("安装 {folder} 失败：{err}"),
-                            &err,
-                        );
-                        this.set_status(format!("安装 {folder} 失败：{err}"), StatusTone::Error);
-                    }
+                this.pending.remove(&pending_key);
+                if let Ok(installed) = &result {
+                    this.installed.push(installed.folder.clone());
                 }
                 this.refresh_table(cx);
                 cx.notify();
@@ -228,7 +286,6 @@ impl SkillSearchView {
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let busy = self.is_busy();
         h_flex()
             .items_center()
             .gap(px(SPACE_2))
@@ -244,7 +301,7 @@ impl SkillSearchView {
                     .primary()
                     .small()
                     .label(if self.loading { "搜索中" } else { "搜索" })
-                    .disabled(busy)
+                    .disabled(self.loading)
                     .when(self.loading, |b| b.child(Spinner::new().xsmall()))
                     .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
             )
@@ -253,10 +310,20 @@ impl SkillSearchView {
                     .ghost()
                     .small()
                     .label("清空")
-                    .disabled(busy)
+                    .disabled(self.loading)
                     .on_click(cx.listener(|this, _, window, cx| this.clear(window, cx))),
             )
+            .children(self.render_count(cx))
             .into_any_element()
+    }
+
+    /// 结果条数：作为信息展示贴在工具栏右侧，不承担状态提示。
+    fn render_count(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        (self.searched && !self.loading).then(|| {
+            caption(format!("{} 个结果", self.rows.len()))
+                .color(cx.theme().muted_foreground)
+                .into_any_element()
+        })
     }
 
     fn render_results(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -282,7 +349,7 @@ impl SkillSearchView {
                     .into_any_element()
             } else {
                 EmptyState::new("输入关键词开始搜索")
-                    .description("结果只做展示，点「安装」后才会写入全局 .agents/skills。")
+                    .description("安装后写入全局 .agents/skills 目录。")
                     .compact()
                     .into_any_element()
             }
@@ -302,26 +369,6 @@ impl SkillSearchView {
             .into_any_element()
     }
 
-    fn render_status(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tone = match self.status_tone {
-            StatusTone::Success => cx.theme().success,
-            StatusTone::Warning => cx.theme().warning,
-            StatusTone::Error => cx.theme().danger,
-            _ => cx.theme().muted_foreground,
-        };
-        let busy = self.is_busy();
-        h_flex()
-            .items_center()
-            .gap(px(SPACE_1))
-            .child(
-                caption(self.status.clone())
-                    .color(tone)
-                    .min_w_0()
-                    .truncate(),
-            )
-            .when(busy, |this| this.child(Spinner::new().xsmall()))
-            .into_any_element()
-    }
 }
 
 impl Render for SkillSearchView {
@@ -331,6 +378,5 @@ impl Render for SkillSearchView {
             .gap(px(SPACE_2))
             .child(self.render_toolbar(cx))
             .child(self.render_results(cx))
-            .child(self.render_status(cx))
     }
 }

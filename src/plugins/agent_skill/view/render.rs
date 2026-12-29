@@ -29,12 +29,10 @@ impl AgentSkillPanel {
             .filter(|source| !source.is_empty())
             .collect::<std::collections::BTreeSet<_>>()
             .len();
-        let (status, tone) = self.status_text();
-
         Panel::new(
             "agent-skill-panel",
             "Agent Skill",
-            "全局 .agents/skills · 在线搜索与安装走弹窗 · 不执行仓库脚本",
+            "管理全局 .agents/skills 目录下的 Skill",
         )
         .icon(icons::icon_agent_skill().size(px(40.)))
         .stat(
@@ -60,11 +58,6 @@ impl AgentSkillPanel {
         )
         .toolbar(self.render_tool(cx))
         .content(self.render_list_card(cx))
-        .status(
-            status.to_string(),
-            tone,
-            self.pending.is_some(),
-        )
         .into_any_element()
     }
 
@@ -73,6 +66,16 @@ impl AgentSkillPanel {
         let trailing = h_flex()
             .items_center()
             .gap(px(SPACE_2))
+            .child(
+                Button::new("skill-open-search")
+                    .primary()
+                    .icon(icons::icon_plus())
+                    .tooltip("在线安装")
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_search_dialog(window, cx)
+                    })),
+            )
             .child(
                 Button::new("skill-open-root")
                     .outline()
@@ -90,18 +93,11 @@ impl AgentSkillPanel {
 
         panel_toolbar("agent-skill-toolbar", cx)
             .content(
-                Button::new("skill-open-search")
-                    .primary()
-                    .icon(icons::icon_search())
-                    .label("在线安装")
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_search_dialog(window, cx)
-                    })),
-            )
-            .content(
-                muted("面板只展示本机已安装的 Skill；搜索与安装结果在弹窗内操作。")
-                    .truncate(),
+                muted(match AgentSkillService::skills_root() {
+                    Ok(root) => root.display().to_string(),
+                    Err(_) => "未找到全局 Skill 目录".to_string(),
+                })
+                .truncate(),
             )
             .content(div().flex_1())
             .content(trailing)

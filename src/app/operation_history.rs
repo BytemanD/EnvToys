@@ -239,19 +239,22 @@ impl Render for OperationHistoryPanel {
         panel
             .toolbar(self.render_tool(cx))
             .content(self.render_table(window, cx))
-            .status(
-                if self.only_failures {
-                    "仅显示异常记录"
-                } else {
-                    "显示全部记录"
-                },
-                StatusTone::Info,
-                false,
-            )
     }
 }
 
 impl OperationHistoryPanel {
+
+    pub(crate) fn status_snapshot(&self) -> (String, StatusTone, bool) {
+        (
+            if self.only_failures {
+                "仅显示异常记录".to_string()
+            } else {
+                "显示全部记录".to_string()
+            },
+            StatusTone::Info,
+            false,
+        )
+    }
 
     fn render_tool(&self, cx: &mut Context<Self>) -> AnyElement {
         return panel_toolbar("history-toolbar", cx)

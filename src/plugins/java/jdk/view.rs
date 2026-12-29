@@ -89,6 +89,14 @@ impl JdkPanel {
         self.status_tone = tone;
     }
 
+    pub(crate) fn status_snapshot(&self) -> (String, StatusTone, bool) {
+        (
+            self.status.clone(),
+            self.status_tone,
+            self.pending.is_some() || self.catalog_loading,
+        )
+    }
+
     /// 合并后的可见行：缓存未就绪时按需计算一次，表格代理按行/列查询不会重复归并。
     pub(super) fn cached_version_rows(&self) -> std::cell::Ref<'_, [JdkVersionRow]> {
         if self.rows_cache.borrow().is_none() {

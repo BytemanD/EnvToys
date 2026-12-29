@@ -43,11 +43,6 @@ impl MysqlPanel {
                 .child(self.render_config_group(cx))
                 .child(self.render_list_card(cx)),
         )
-        .status(
-            self.status.clone(),
-            self.status_tone,
-            self.busy || self.pending.is_some() || self.row_action.is_some(),
-        )
         .into_any_element()
     }
 

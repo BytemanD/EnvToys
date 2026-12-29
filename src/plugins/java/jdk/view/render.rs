@@ -31,11 +31,6 @@ impl JdkPanel {
         )
         .toolbar(self.render_tool(cx))
         .content(self.render_list_card(cx))
-        .status(
-            self.status.clone(),
-            self.status_tone,
-            self.pending.is_some() || self.catalog_loading,
-        )
         .into_any_element()
     }
 

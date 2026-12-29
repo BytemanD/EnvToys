@@ -105,10 +105,10 @@ impl InstalledTableDelegate {
         skill: InstalledSkill,
         cx: &mut Context<TableState<Self>>,
     ) -> AnyElement {
-        let busy = self
-            .panel
-            .upgrade()
-            .is_some_and(|panel| panel.read_with(cx, |panel, _| panel.is_busy()));
+        // 该行是否有占用它的任务（安装/卸载），有则禁用操作，避免撞上正在写入的目录。
+        let busy = self.panel.upgrade().is_some_and(|panel| {
+            panel.read_with(cx, |panel, cx| panel.is_row_busy(&skill.folder, cx))
+        });
 
         let weak_detail = self.panel.clone();
         let row_for_detail = skill.clone();
@@ -242,12 +242,8 @@ impl TableDelegate for OnlineTableDelegate {
                 .into_any_element(),
             2 => caption(format!("{}", item.installs)).into_any_element(),
             _ => {
-                let (installed, installing, busy) = view_entity.read_with(cx, |view, _| {
-                    (
-                        view.is_installed(&folder_name(&item)),
-                        view.pending_key() == Some(install_key(&item)),
-                        view.is_busy(),
-                    )
+                let (installed, installing) = view_entity.read_with(cx, |view, cx| {
+                    (view.is_installed(&folder_name(&item)), view.is_installing(&item, cx))
                 });
                 if installed {
                     return caption("已安装").color(cx.theme().success).into_any_element();
@@ -257,12 +253,12 @@ impl TableDelegate for OnlineTableDelegate {
                     .outline()
                     .xsmall()
                     .label(if installing { "安装中" } else { "安装" })
-                    .disabled(busy)
+                    .disabled(installing)
                     .when(installing, |b| b.child(Spinner::new().xsmall()))
-                    .on_click(move |_event, _window, cx| {
+                    .on_click(move |_event, window, cx| {
                         let item = item.clone();
                         if let Some(view) = weak.upgrade() {
-                            let _ = view.update(cx, |view, cx| view.install(item, cx));
+                            let _ = view.update(cx, |view, cx| view.install(item, window, cx));
                         }
                     })
                     .into_any_element()

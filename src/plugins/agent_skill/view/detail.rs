@@ -154,8 +154,9 @@ impl AgentSkillPanel {
                                     .label("卸载")
                                     .on_click(move |_event, window, cx| {
                                         if let Some(panel) = weak_confirm.upgrade() {
-                                            panel.update(cx, |panel, cx| {
-                                                panel.uninstall_confirm(&folder_confirm, cx);
+                                            let folder = folder_confirm.clone();
+                                            let _ = panel.update(cx, |panel, cx| {
+                                                panel.uninstall_confirm(&folder, window, cx);
                                             });
                                         }
                                         window.close_dialog(cx);

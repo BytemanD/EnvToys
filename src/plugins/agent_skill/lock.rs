@@ -6,11 +6,15 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
 pub const LOCK_FILE_NAME: &str = ".skill-lock.json";
+
+/// 只序列化本进程内的锁文件读改写；下载与安装目录操作仍可并行。
+static LOCK_FILE_WRITE: Mutex<()> = Mutex::new(());
 
 ///  `%USERPROFILE%\.agents\.skill-lock.json`。
 pub fn lock_path() -> Result<PathBuf, String> {
@@ -81,6 +85,9 @@ pub fn upsert(
     commit: &str,
     skill_folder_hash: &str,
 ) -> Result<(), String> {
+    let _guard = LOCK_FILE_WRITE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let path = lock_path()?;
     let mut root = read_from(&path);
     let now = timestamp_now();
@@ -112,6 +119,9 @@ pub fn upsert(
 
 /// 卸载后清理对应条目（按展示名 / 文件夹名 / `skillPath` 匹配）。
 pub fn remove(folder: &str, name: &str) -> Result<(), String> {
+    let _guard = LOCK_FILE_WRITE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let path = lock_path()?;
     let mut root = read_from(&path);
     let suffix = format!("/{folder}/SKILL.md");

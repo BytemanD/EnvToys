@@ -198,6 +198,14 @@ impl NacosPanel {
         self.status_tone = tone;
     }
 
+    pub(crate) fn status_snapshot(&self) -> (String, StatusTone, bool) {
+        (
+            self.status.clone(),
+            self.status_tone,
+            self.busy || self.pending.is_some() || self.row_action.is_some(),
+        )
+    }
+
     /// 后台扫描部署目录并查询各版本服务状态。
     ///
     /// 刷新结果以 SCM 真实状态为准：不用本地过渡态（Starting/Stopping）覆盖

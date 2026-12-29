@@ -256,6 +256,14 @@ impl PipPanel {
         self.status_tone = tone;
     }
 
+    pub(crate) fn status_snapshot(&self) -> (String, StatusTone, bool) {
+        (
+            self.status.clone(),
+            self.status_tone,
+            self.upgrading.is_some() || self.installing.is_some(),
+        )
+    }
+
     /// 检测系统 Python 环境，与已导入环境合并并持久化，然后刷新包列表。
     fn refresh_envs(&mut self, cx: &mut Context<Self>) {
         if self.busy {

@@ -22,11 +22,6 @@ impl Render for NacosPanel {
                     .child(self.render_auth_group(cx))
                     .child(self.render_instance_pane(cx)),
             )
-            .status(
-                self.status.clone(),
-                self.status_tone,
-                self.busy || self.pending.is_some() || self.row_action.is_some(),
-            )
     }
 }
 

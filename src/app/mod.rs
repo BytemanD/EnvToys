@@ -8,6 +8,7 @@ mod operation_history_table;
 pub mod preferences;
 pub mod service_log_dialog;
 pub mod settings;
+mod tasks_view;
 pub mod workbench;
 
 use gpui_kit::component::TitleBar;
@@ -162,6 +163,8 @@ pub fn run() {
         .run(|cx| {
             // 日志先于 GPUI 初始化；文件落盘到配置的存储目录/logs，重复初始化静默忽略。
             log::init();
+            // 崩溃可观测：GUI 无 stderr，panic hook 必须早于任何业务代码安装。
+            log::install_panic_hook();
             gpui_kit::init(cx);
 
             let prefs = PreferencesStore::new(AppPaths::discover().db_file());

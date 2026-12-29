@@ -105,9 +105,14 @@ pub fn icon_folder() -> Icon {
     Icon::new(IconName::Folder)
 }
 
-/// 搜索动作图标（在线安装入口等）。
+/// 搜索动作图标。
 pub fn icon_search() -> Icon {
     Icon::new(IconName::Search)
+}
+
+/// 新增 / 安装动作图标。
+pub fn icon_plus() -> Icon {
+    Icon::new(IconName::Plus)
 }
 pub fn icon_checked() -> Icon {
     Icon::new(IconName::Check).size(px(14.))

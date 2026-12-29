@@ -58,6 +58,20 @@ impl TextRole {
     }
 }
 
+/// 节点 id：调用点 + 文本内容哈希。
+///
+/// 只取调用点会让「同一处代码循环生成的文本」共用同一个 id：gpui 在无障碍连接时
+/// 对同帧重复 id 直接 panic（debug 构建），release 则静默丢弃节点。加上内容哈希后，
+/// 同调用点的不同文本各得其 id；文本未变时 id 也保持稳定，不影响元素状态复用。
+fn content_id(location: &Location, text: &str) -> ElementId {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    ElementId::Name(SharedString::from(format!("typography:{location}:{hash:016x}")))
+}
+
 /// 语义化文本标签，底层交给 gpui-component 的 `Label` 渲染。
 #[derive(IntoElement)]
 pub struct Typography {
@@ -70,10 +84,11 @@ pub struct Typography {
 impl Typography {
     #[track_caller]
     pub fn new(role: TextRole, text: impl Into<SharedString>) -> Self {
+        let text = text.into();
         Self {
             role,
-            text: text.into(),
-            id: ElementId::CodeLocation(*Location::caller()),
+            id: content_id(Location::caller(), &text),
+            text,
             style: StyleRefinement::default(),
         }
     }

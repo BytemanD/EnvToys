@@ -270,6 +270,14 @@ impl MavenPanel {
         self.status_tone = tone;
     }
 
+    pub(crate) fn status_snapshot(&self) -> (String, StatusTone, bool) {
+        (
+            self.status.clone(),
+            self.status_tone,
+            self.pending.is_some() || self.catalog_loading,
+        )
+    }
+
     fn refresh_installs(&mut self, cx: &mut Context<Self>) {
         self.installs = self.service.list_installs();
         self.refresh_table(cx);

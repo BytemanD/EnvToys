@@ -1,7 +1,7 @@
-//! 统一面板外壳：固定页头（图标 / 标题 / 副标题 / 统计卡）+ 可选操作栏 + 内容区 + 贴底状态栏。
+//! 统一面板外壳：固定页头（图标 / 标题 / 副标题 / 统计卡）+ 可选操作栏 + 内容区。
 //!
-//! 页头与内容区共享内边距，状态栏不带内边距、贴底通栏；状态文案由各模块通过
-//! [`Panel::status`] 传入，模块不再各自拼装外层布局与状态栏。
+//! 页头只表达模块身份与数据摘要。模块状态由窗口底部的全局状态栏展示，
+//! 面板自身不再渲染状态栏。
 
 // use gpui_kit::component::separator::Separator;
 use gpui_kit::component::{h_flex, v_flex};
@@ -11,10 +11,10 @@ use gpui_kit::{
 };
 
 use crate::components::StatisticCard;
-use crate::components::design::{SPACE_2, SPACE_3, StatusTone, panel_status_bar};
+use crate::components::design::{SPACE_2, SPACE_3};
 use crate::components::typography::{subtitle, title};
 
-/// 三段式面板：固定页头与内容区内缩，底部状态栏通栏贴底。
+/// 面板外壳：页头与内容区内缩，状态统一交给窗口底部的全局状态栏。
 #[derive(IntoElement)]
 pub struct Panel {
     id: ElementId,
@@ -24,9 +24,6 @@ pub struct Panel {
     stats: Vec<StatisticCard>,
     toolbar: Option<AnyElement>,
     content: AnyElement,
-    status: SharedString,
-    tone: StatusTone,
-    busy: bool,
 }
 
 impl Panel {
@@ -44,9 +41,6 @@ impl Panel {
             stats: Vec::new(),
             toolbar: None,
             content: div().into_any_element(),
-            status: SharedString::default(),
-            tone: StatusTone::Info,
-            busy: false,
         }
     }
 
@@ -79,18 +73,10 @@ impl Panel {
         self.content = content.into_any_element();
         self
     }
-
-    /// 底部状态栏文案、色调与忙碌状态。
-    pub fn status(mut self, status: impl Into<SharedString>, tone: StatusTone, busy: bool) -> Self {
-        self.status = status.into();
-        self.tone = tone;
-        self.busy = busy;
-        self
-    }
 }
 
 impl RenderOnce for Panel {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let header = h_flex()
             .items_center()
             .justify_between()
@@ -131,12 +117,5 @@ impl RenderOnce for Panel {
                 this.child(div().p(px(SPACE_2)).child(toolbar))
             })
             .child(v_flex().flex_1().min_h_0().p(px(SPACE_2)).child(self.content))
-            .child(panel_status_bar(
-                self.status,
-                self.tone,
-                self.busy,
-                div(),
-                cx,
-            ))
     }
 }

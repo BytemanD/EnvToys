@@ -13,21 +13,26 @@ use gpui_kit::component::sidebar::{
     SidebarMenuItem,
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Selectable, Sizable, StyledExt as _, TitleBar, h_flex, tag::Tag, v_flex,
+    ActiveTheme as _, Selectable, Sizable, StyledExt as _, TitleBar, WindowExt as _,
+    button::{Button, ButtonVariants as _}, h_flex, hover_card::HoverCard, scroll::ScrollableElement as _,
+    spinner::Spinner, tag::Tag, v_flex,
 };
-use gpui_kit::{AnyElement, Context, Entity, KeyDownEvent, Subscription, Task, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, Entity, KeyDownEvent, Subscription, Task, Window, div, px};
 use gpui_kit::prelude::*;
 
 use crate::app::operation_history::OperationHistoryPanel;
 use crate::app::preferences::PreferencesPanel;
+use crate::components::design::StatusTone;
 use crate::components::icons;
 use crate::components::typography::{caption, title};
 use crate::app::settings::SettingsPanel;
+use crate::app::tasks_view::TasksView;
 use crate::core::auto_refresh;
 use crate::core::download_store;
 use crate::core::elevation::is_elevated;
 use crate::core::module_prefs::{ModulePref, ModulePrefStore, ModulePrefsState};
 use crate::core::paths::AppPaths;
+use crate::core::task_center::TaskCenter;
 use crate::core::plugin::{
     GROUP_AI, GROUP_MIDDLEWARE, GROUP_RUNTIME, GROUP_STORAGE, PluginMeta,
 };
@@ -49,6 +54,10 @@ pub struct Workbench {
     java: Option<Entity<JavaPanel>>,
     mysql: Option<Entity<MysqlPanel>>,
     agent_skill: Option<Entity<AgentSkillPanel>>,
+    /// 应用级后台任务中心：全局状态栏与任务浮层都读它。
+    tasks: Entity<TaskCenter>,
+    /// 状态文字点击后展示的运行中任务；持久持有，避免状态栏刷新时反复创建。
+    running_tasks: Entity<TasksView>,
     settings: Entity<SettingsPanel>,
     history: Entity<OperationHistoryPanel>,
     search_input: Entity<InputState>,
@@ -72,6 +81,13 @@ impl Workbench {
             SettingsPanel::new(prefs.clone(), workbench_weak, cx.weak_entity())
         });
         let history = cx.new(|cx| OperationHistoryPanel::new(window, cx));
+        // 当前模块的状态变化只需要重绘工作台底部，不再在各面板里单独渲染状态栏。
+        cx.observe(&pip, |_, _, cx| cx.notify()).detach();
+        cx.observe(&history, |_, _, cx| cx.notify()).detach();
+        let tasks = cx.new(TaskCenter::new);
+        let running_tasks = cx.new(|cx| TasksView::new(tasks.clone(), true, cx));
+        // 任务开始/结束都要让状态栏重绘，所以工作台订阅任务中心的变化。
+        cx.observe(&tasks, |_, _, cx| cx.notify()).detach();
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模块…"));
         let search_events = cx.subscribe_in(
             &search_input,
@@ -94,6 +110,8 @@ impl Workbench {
             java: None,
             mysql: None,
             agent_skill: None,
+            tasks,
+            running_tasks,
             settings,
             history,
             search_input,
@@ -127,10 +145,14 @@ impl Workbench {
     /// 侧栏 Java 子菜单：选中 JDK / Maven 子页并同步 JavaPanel 的活动标签。
     fn select_java_tab(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.select_plugin("jdk", cx);
-        let panel = self
-            .java
-            .get_or_insert_with(|| cx.new(|cx| JavaPanel::new(window, cx)));
-        panel.update(cx, |panel, cx| panel.set_active_tab(tab, cx));
+        if self.java.is_none() {
+            let panel = cx.new(|cx| JavaPanel::new(window, cx));
+            cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+            self.java = Some(panel);
+        }
+        self.java.as_ref().unwrap().update(cx, |panel, cx| {
+            panel.set_active_tab(tab, cx)
+        });
     }
 
     fn open_settings(&mut self, cx: &mut Context<Self>) {
@@ -395,6 +417,7 @@ impl Render for Workbench {
                     .child(self.render_sidebar(window, cx))
                     .child(self.render_content(window, cx)),
             )
+            .child(self.render_status_bar(cx))
     }
 }
 
@@ -537,28 +560,37 @@ impl Workbench {
         match id {
             "pip" => self.pip.clone().into_any_element(),
             "nacos" => {
-                let panel = self
-                    .nacos
-                    .get_or_insert_with(|| cx.new(|cx| NacosPanel::new(window, cx)));
-                panel.clone().into_any_element()
+                if self.nacos.is_none() {
+                    let panel = cx.new(|cx| NacosPanel::new(window, cx));
+                    cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+                    self.nacos = Some(panel);
+                }
+                self.nacos.as_ref().unwrap().clone().into_any_element()
             }
             "jdk" => {
-                let panel = self
-                    .java
-                    .get_or_insert_with(|| cx.new(|cx| JavaPanel::new(window, cx)));
-                panel.clone().into_any_element()
+                if self.java.is_none() {
+                    let panel = cx.new(|cx| JavaPanel::new(window, cx));
+                    cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+                    self.java = Some(panel);
+                }
+                self.java.as_ref().unwrap().clone().into_any_element()
             }
             "mysql" => {
-                let panel = self
-                    .mysql
-                    .get_or_insert_with(|| cx.new(|cx| MysqlPanel::new(window, cx)));
-                panel.clone().into_any_element()
+                if self.mysql.is_none() {
+                    let panel = cx.new(|cx| MysqlPanel::new(window, cx));
+                    cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+                    self.mysql = Some(panel);
+                }
+                self.mysql.as_ref().unwrap().clone().into_any_element()
             }
             "agent-skill" => {
-                let panel = self
-                    .agent_skill
-                    .get_or_insert_with(|| cx.new(|cx| AgentSkillPanel::new(window, cx)));
-                panel.clone().into_any_element()
+                if self.agent_skill.is_none() {
+                    let tasks = self.tasks.clone();
+                    let panel = cx.new(|cx| AgentSkillPanel::new(tasks, window, cx));
+                    cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+                    self.agent_skill = Some(panel);
+                }
+                self.agent_skill.as_ref().unwrap().clone().into_any_element()
             }
             _ => self.render_placeholder(&self.active_meta(), cx),
         }
@@ -587,8 +619,130 @@ impl Workbench {
             .into_any_element()
     }
 
-    fn render_placeholder(&self, meta: &PluginMeta, _cx: &mut Context<Self>) -> AnyElement {
-        v_flex()
+    /// 当前可见模块的状态。非当前模块的后台更新不会参与这里，避免互相覆盖。
+    fn current_module_status(&self, cx: &App) -> Option<(String, StatusTone, bool)> {
+        if self.show_settings {
+            return None;
+        }
+        if self.show_history {
+            return Some(self.history.read(cx).status_snapshot());
+        }
+        match self.selected.as_str() {
+            "pip" => Some(self.pip.read(cx).status_snapshot()),
+            "nacos" => self.nacos.as_ref().map(|panel| panel.read(cx).status_snapshot()),
+            "jdk" => self.java.as_ref().map(|panel| panel.read(cx).status_snapshot(cx)),
+            "mysql" => self.mysql.as_ref().map(|panel| panel.read(cx).status_snapshot()),
+            "agent-skill" => self
+                .agent_skill
+                .as_ref()
+                .map(|panel| panel.read(cx).status_snapshot()),
+            _ => None,
+        }
+    }
+
+    /// 全局状态栏：左侧只显示当前模块状态，右侧汇总全局运行中任务与任务入口。
+    fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let running = self.tasks.read(cx).running_count();
+        let (text, tone, busy) = self
+            .current_module_status(cx)
+            .unwrap_or_else(|| ("空闲".to_string(), StatusTone::Info, false));
+        let color = tone.color(cx);
+
+        // 有任务在跑时，悬停状态文字展开运行中任务；全部任务仍由右侧「任务」打开。
+        let status_text = caption(text).color(color).truncate();
+        let status_entry = if running > 0 {
+            let running_view = self.running_tasks.clone();
+            HoverCard::new("module-status-hover")
+                .trigger(div().max_w(px(420.)).child(status_text))
+                .content(move |_, _, _| {
+                    div()
+                        .w(px(520.))
+                        .max_h(px(320.))
+                        .overflow_y_scrollbar()
+                        .child(running_view.clone())
+                })
+                .into_any_element()
+        } else {
+            div()
+                .max_w(px(420.))
+                .child(status_text)
+                .into_any_element()
+        };
+
+        h_flex()
+            .id("global-status-bar")
+            .w_full()
+            .h(px(24.))
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .bg(cx.theme().background)
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(6.))
+                    .when(busy, |this| this.child(Spinner::new().xsmall()))
+                    .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(color))
+                    .child(status_entry),
+            )
+            .when(running > 0, |this| {
+                this.child(
+                    caption(format!("正在运行 {running} 个任务"))
+                        .color(cx.theme().foreground),
+                )
+            })
+            .child(
+                Button::new("open-tasks")
+                    .ghost()
+                    .xsmall()
+                    .icon(icons::icon_history())
+                    .label(if running > 0 {
+                        format!("任务 · {running}")
+                    } else {
+                        "任务".to_string()
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| this.open_tasks(window, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// 全部任务：右侧 Sheet，运行中在前、耗时每秒走字，可清空已结束记录。
+    fn open_tasks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tasks = self.tasks.clone();
+        let tasks_clear = tasks.clone();
+        // 内容做成独立实体，才能随任务中心变化重绘。
+        let view = cx.new(|cx| TasksView::new(tasks, false, cx));
+        window.open_sheet(cx, move |sheet, _window, _cx| {
+            let view = view.clone();
+            let tasks_clear = tasks_clear.clone();
+            sheet
+                .title("任务")
+                .size(px(460.))
+                .child(view)
+                .footer(
+                    h_flex()
+                        .justify_end()
+                        .child(
+                            Button::new("tasks-clear-finished")
+                                .ghost()
+                                .small()
+                                .label("清除已结束")
+                                .on_click(move |_event, _window, cx| {
+                                    tasks_clear.clone().update(cx, |tasks, cx| {
+                                        tasks.clear_finished(cx)
+                                    });
+                                }),
+                        ),
+                )
+        });
+    }
+
+    fn render_placeholder(&self, meta: &PluginMeta, _cx: &mut Context<Self>) -> AnyElement {        v_flex()
             .size_full()
             .items_center()
             .justify_center()

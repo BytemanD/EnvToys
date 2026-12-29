@@ -28,11 +28,6 @@ impl Render for PipPanel {
                     .gap(px(SPACE_3))
                     .child(self.render_package_pane(cx)),
             )
-            .status(
-                self.status.clone(),
-                self.status_tone,
-                self.upgrading.is_some() || self.installing.is_some(),
-            )
     }
 }
 

@@ -98,6 +98,22 @@ pub fn remove_dir_tree(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// 递归复制目录树：用于「缓存盘校验 → 目标盘同盘中转」的落盘路径，不保留元数据。
+pub fn copy_dir_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let src = entry.path();
+        let dst = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir_tree(&src, &dst)?;
+        } else {
+            fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
 /// 对可恢复的 Windows 删除错误（共享冲突 / 目录非空）做短暂重试。
 fn remove_with_retry(op: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
     let mut attempts = 0;

@@ -6,18 +6,22 @@ mod detail;
 mod render;
 pub(crate) mod search;
 
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::table::TableState;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, Window, px};
 
 use crate::components::design::StatusTone;
+use crate::core::task_center::TaskCenter;
 use crate::core::{operation_log, paths};
 use crate::plugins::agent_skill::models::InstalledSkill;
 use crate::plugins::agent_skill::service::AgentSkillService;
 use crate::plugins::agent_skill::table::InstalledTableDelegate;
 
 pub struct AgentSkillPanel {
+    /// 应用级任务中心：安装/卸载登记在这里，供全局状态栏与任务浮层读取。
+    tasks: Entity<TaskCenter>,
     installed: Vec<InstalledSkill>,
     table_state: Entity<TableState<InstalledTableDelegate>>,
     pending: Option<String>,
@@ -27,12 +31,21 @@ pub struct AgentSkillPanel {
 }
 
 impl AgentSkillPanel {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let installed = AgentSkillService::default().list_installed().unwrap_or_else(|err| {
+    pub fn new(tasks: Entity<TaskCenter>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let service = AgentSkillService::default();
+        // 首次进入模块时清一次异常退出留下的中转/回收目录。
+        service.cleanup_stale();
+        let installed = service.list_installed().unwrap_or_else(|err| {
             tracing::warn!(error = %err, "agent_skill: 扫描已安装 skill 失败");
             Vec::new()
         });
         let panel_entity = cx.entity();
+        // 任务变化会影响行内按钮的可用状态，面板跟着任务中心刷新。
+        cx.observe(&tasks, |this, _, cx| {
+            this.refresh_table(cx);
+            cx.notify();
+        })
+        .detach();
         let table_state = cx.new(|cx| {
             TableState::new(
                 InstalledTableDelegate::new(panel_entity.downgrade()),
@@ -42,12 +55,14 @@ impl AgentSkillPanel {
             .row_selectable(false)
         });
 
+        let installed_count = installed.len();
         Self {
+            tasks,
             installed,
             table_state,
             pending: None,
             error: None,
-            status: "就绪 · 已扫描全局 .agents/skills · 在线安装在弹窗内完成".into(),
+            status: format!("就绪 · 已安装 {installed_count} 个 Skill"),
             status_tone: StatusTone::Info,
         }
     }
@@ -62,16 +77,21 @@ impl AgentSkillPanel {
         self.installed.clone()
     }
 
-    pub(super) fn is_busy(&self) -> bool {
-        self.pending.is_some()
+    /// 该 skill 上是否有占用它的任务（安装与卸载共用 `skill:<folder>` 键，天然互斥）。
+    pub(super) fn is_row_busy(&self, folder: &str, cx: &gpui_kit::App) -> bool {
+        self.pending.is_some() || self.tasks.read(cx).has_active(&skill_task_key(folder))
     }
 
     pub(super) fn has_error(&self) -> bool {
         self.error.is_some()
     }
 
-    pub(super) fn status_text(&self) -> (&str, StatusTone) {
-        (&self.status, self.status_tone)
+    pub(crate) fn status_snapshot(&self) -> (String, StatusTone, bool) {
+        (
+            self.status.clone(),
+            self.status_tone,
+            self.pending.is_some(),
+        )
     }
 
     fn refresh_table(&mut self, cx: &mut Context<Self>) {
@@ -151,55 +171,104 @@ impl AgentSkillPanel {
             .map(|skill| skill.folder.clone())
             .collect::<Vec<_>>();
         let panel = cx.weak_entity();
-        let view = cx.new(|cx| search::SkillSearchView::new(panel, installed, window, cx));
+        let tasks = self.tasks.clone();
+        let view = cx.new(|cx| search::SkillSearchView::new(panel, tasks, installed, window, cx));
         window.open_dialog(cx, move |dialog, _window, _cx| {
             let view = view.clone();
+            let view_enter = view.clone();
             dialog
                 .title("在线安装 Skill")
                 .width(px(760.))
+                // 弹窗默认把 Enter 绑定为「确认并关闭」：这里改成执行搜索并返回
+                // false，Enter 不再关闭弹窗；搜索本身对重复触发是幂等的。
+                .on_ok(move |_, _, cx| {
+                    let _ = view_enter.update(cx, |view, cx| view.search(cx));
+                    false
+                })
                 .content(move |body, _window, _cx| body.child(view.clone()))
         });
     }
 
     /// 卸载确认后执行的实际删除。
-    pub(crate) fn uninstall_confirm(&mut self, folder: &str, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
+    pub(crate) fn uninstall_confirm(
+        &mut self,
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = skill_task_key(folder);
+        // 同一个 skill 上的安装还没结束就删，会撞上正在写入的目录。
+        if self.tasks.read(cx).has_active(&key) {
+            self.set_status(
+                format!("{folder} 正在安装，完成后再卸载"),
+                StatusTone::Warning,
+            );
+            cx.notify();
             return;
         }
         let folder = folder.to_string();
-        self.pending = Some(format!("uninstall:{folder}"));
+        let task_id = self.tasks.update(cx, |tasks, cx| {
+            tasks.start("Agent Skill", format!("卸载 {folder}"), key, cx)
+        });
         self.set_status(format!("正在卸载 {folder} ..."), StatusTone::Working);
         cx.notify();
 
         let task_folder = folder.clone();
-        cx.spawn(async move |this, cx| {
+        let tasks = self.tasks.clone();
+        cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { AgentSkillService::default().uninstall(&task_folder) })
                 .await;
+            let outcome = match &result {
+                Ok(name) => {
+                    operation_log::record_success(
+                        "Agent Skill",
+                        "卸载",
+                        name,
+                        &format!("已删除全局目录 {folder}"),
+                    );
+                    format!("已卸载 {name}")
+                }
+                Err(err) => {
+                    operation_log::record_failure(
+                        "Agent Skill",
+                        "卸载",
+                        &folder,
+                        &format!("卸载 {folder} 失败：{err}"),
+                        err,
+                    );
+                    format!("卸载 {folder} 失败：{err}")
+                }
+            };
+            let ok = result.is_ok();
+            tasks.update(cx, |tasks, cx| {
+                if ok {
+                    tasks.succeed(task_id, outcome.clone(), cx);
+                } else {
+                    tasks.fail(task_id, outcome.clone(), cx);
+                }
+            });
+            let _ = cx.update(|window, cx| {
+                window.push_notification(
+                    if ok {
+                        Notification::success(outcome.clone())
+                    } else {
+                        Notification::error(outcome.clone())
+                    },
+                    cx,
+                );
+            });
             let _ = this.update(cx, |this, cx| {
                 this.pending = None;
-                match result {
-                    Ok(name) => {
-                        operation_log::record_success(
-                            "Agent Skill",
-                            "卸载",
-                            &name,
-                            &format!("已删除全局目录 {folder}"),
-                        );
-                        this.set_status(format!("已卸载 {name}（{folder}）"), StatusTone::Success);
-                    }
-                    Err(err) => {
-                        operation_log::record_failure(
-                            "Agent Skill",
-                            "卸载",
-                            &folder,
-                            &format!("卸载 {folder} 失败：{err}"),
-                            &err,
-                        );
-                        this.set_status(format!("卸载 {folder} 失败：{err}"), StatusTone::Error);
-                    }
-                }
+                this.set_status(
+                    outcome,
+                    if ok {
+                        StatusTone::Success
+                    } else {
+                        StatusTone::Error
+                    },
+                );
                 this.reload_installed(cx);
                 cx.notify();
             });
@@ -239,4 +308,9 @@ impl Render for AgentSkillPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_view(cx)
     }
+}
+
+/// 任务中心的资源键：安装与卸载共用，保证同一个 skill 上的两类操作互斥。
+pub(super) fn skill_task_key(folder: &str) -> String {
+    format!("skill:{folder}")
 }

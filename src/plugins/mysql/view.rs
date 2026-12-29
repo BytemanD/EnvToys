@@ -167,6 +167,14 @@ impl MysqlPanel {
         self.status_tone = tone;
     }
 
+    pub(crate) fn status_snapshot(&self) -> (String, StatusTone, bool) {
+        (
+            self.status.clone(),
+            self.status_tone,
+            self.busy || self.pending.is_some() || self.row_action.is_some(),
+        )
+    }
+
     fn refresh_table(&mut self, cx: &mut Context<Self>) {
         self.rows_cache.take();
         let _ = self.table_state.update(cx, |table, cx| table.refresh(cx));

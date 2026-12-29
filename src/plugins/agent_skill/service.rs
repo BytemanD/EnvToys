@@ -1,9 +1,16 @@
 //! Agent Skill 安装服务：扫描全局 `.agents/skills`、从 GitHub 拉取目录并原子安装。
 //!
 //! 只写文件，不执行任何脚本或包管理器命令；全部校验在写入目标目录前完成。
+//!
+//! 落盘分两段，兼顾「跨盘」与「原子可见」：
+//! 1. 网络下载与校验在应用缓存盘（`<存储目录>/cache/agent-skill`）完成，失败只污染缓存；
+//! 2. 校验通过后复制到目标盘的同盘中转目录 `.envtoys-staging`，再 `rename` 到最终目录。
+//!
+//! 同盘 `rename` 是原子的，因此列表里出现的目录一定是完整的；卸载同样先 `rename`
+//! 进 `.envtoys-trash` 再删除，避免出现「删到一半」的可读目录。
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::core::{archive, download, gh_proxy, service_config::ServiceConfig};
@@ -14,6 +21,13 @@ use crate::plugins::agent_skill::models::{InstalledSkill, SkillSearchItem, parse
 /// 单个 skill 的文件数与总大小上限，防止误装超大或异常仓库目录。
 const MAX_FILES: usize = 200;
 const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
+
+/// 目标盘上的同盘中转目录；以 `.` 开头，列表扫描会跳过。
+const STAGING_DIR: &str = ".envtoys-staging";
+/// 卸载时的同盘回收目录，删除失败也不影响列表。
+const TRASH_DIR: &str = ".envtoys-trash";
+/// 中转 / 回收目录的残留清理阈值：超过该时长的目录视为异常退出的遗留。
+const STALE_AGE: Duration = Duration::from_secs(3600);
 
 #[derive(Default)]
 pub struct AgentSkillService;
@@ -45,11 +59,15 @@ impl AgentSkillService {
                 continue;
             }
             let path = entry.path();
+            let folder = entry.file_name().to_string_lossy().to_string();
+            // `.` 开头的目录是中转 / 回收区，永远不当作已安装。
+            if folder.starts_with('.') {
+                continue;
+            }
             let md_path = path.join("SKILL.md");
             if !md_path.is_file() {
                 continue;
             }
-            let folder = entry.file_name().to_string_lossy().to_string();
             let text = fs::read_to_string(&md_path).unwrap_or_default();
             let (name, description) = parse_frontmatter(&text);
             let name = name.unwrap_or_else(|| folder.clone());
@@ -147,14 +165,15 @@ impl AgentSkillService {
                 feed::fetch_folder_tree_sha(source, &tree.sha, &folder_path).unwrap_or_default()
             });
 
-        let staging = root.join(format!(
-            ".staging-{folder}-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        let cleanup = StagingCleanup::new(staging.clone());
+        // 第一段：在应用缓存盘下载并校验，失败只留下可清理的缓存目录。
+        let stamp = nanos();
+        let work = ServiceConfig::load()
+            .cache_dir_path()
+            .join("agent-skill")
+            .join(format!("{folder}-{stamp}"));
+        let work_cleanup = StagingCleanup::new(work.clone());
+        fs::create_dir_all(&work).map_err(|err| format!("创建缓存目录失败：{err}"))?;
+
         let proxy = ServiceConfig::load().gh_proxy_enabled;
         let policy = download::DownloadPolicy::timeouts(
             Duration::from_secs(10),
@@ -163,7 +182,7 @@ impl AgentSkillService {
         let mut downloaded = 0_u64;
         for entry in &files {
             let rel = archive::sanitize_entry(entry.path.strip_prefix(&prefix).unwrap_or_default())?;
-            let dest = staging.join(rel);
+            let dest = work.join(rel);
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent)
                     .map_err(|err| format!("创建临时目录失败：{err}"))?;
@@ -177,15 +196,25 @@ impl AgentSkillService {
             }
         }
 
-        let skill_text = fs::read_to_string(staging.join("SKILL.md"))
+        let skill_text = fs::read_to_string(work.join("SKILL.md"))
             .map_err(|err| format!("读取 SKILL.md 失败：{err}"))?;
         let (name, description) = parse_frontmatter(&skill_text);
         let name = name.ok_or_else(|| "SKILL.md 缺少必需的 name frontmatter".to_string())?;
 
-        // 原子替换：Windows 下目标已存在时 rename 会失败，天然避免覆盖。
-        fs::rename(&staging, &target)
+        // 第二段：复制到目标盘的同盘中转目录，再原子 rename——跨盘只复制一次，
+        // 且发生在内容已确认合法之后。
+        let staging = root.join(STAGING_DIR).join(format!("{folder}-{stamp}"));
+        let staging_cleanup = StagingCleanup::new(staging.clone());
+        if let Some(parent) = staging.parent() {
+            fs::create_dir_all(parent).map_err(|err| format!("创建中转目录失败：{err}"))?;
+        }
+        archive::copy_dir_tree(&work, &staging)
+            .map_err(|err| format!("写入中转目录失败：{err}"))?;
+        commit_staging(&staging, &target)
             .map_err(|err| format!("安装到 {folder} 失败：{err}"))?;
-        cleanup.disarm();
+        staging_cleanup.disarm();
+        work_cleanup.disarm();
+        let _ = archive::remove_dir_tree(&work);
 
         if let Err(err) = lock::upsert(
             &name,
@@ -229,12 +258,73 @@ impl AgentSkillService {
         let (name, _) = parse_frontmatter(&text);
         let display = name.unwrap_or_else(|| folder.to_string());
 
-        archive::remove_dir_tree(&target)
-            .map_err(|err| format!("删除 skill 目录失败：{err}"))?;
+        // 先同盘 rename 进回收目录：列表立刻看不到它，删除失败也只是留垃圾。
+        let trash = root.join(TRASH_DIR).join(format!("{folder}-{}", nanos()));
+        if let Some(parent) = trash.parent() {
+            fs::create_dir_all(parent).map_err(|err| format!("创建回收目录失败：{err}"))?;
+        }
+        match fs::rename(&target, &trash) {
+            Ok(()) => {
+                let _ = archive::remove_dir_tree(&trash);
+            }
+            // 跨盘或目录被占用时退回就地删除，至少不留下“半删”的可见目录。
+            Err(_) => {
+                archive::remove_dir_tree(&target)
+                    .map_err(|err| format!("删除 skill 目录失败：{err}"))?;
+            }
+        }
         if let Err(err) = lock::remove(folder, &display) {
             tracing::warn!(folder, error = %err, "agent_skill: 清理 .skill-lock.json 失败");
         }
         Ok(display)
+    }
+
+    /// 清理异常退出遗留的中转 / 回收目录（超过 [`STALE_AGE`] 才动，避免碰到正在进行的安装）。
+    pub fn cleanup_stale(&self) {
+        let mut roots = Vec::new();
+        if let Ok(root) = Self::skills_root() {
+            roots.push(root.join(STAGING_DIR));
+            roots.push(root.join(TRASH_DIR));
+        }
+        roots.push(ServiceConfig::load().cache_dir_path().join("agent-skill"));
+        for dir in roots {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let stale = entry
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|mtime| SystemTime::now().duration_since(mtime).ok())
+                    .is_some_and(|age| age > STALE_AGE);
+                if stale {
+                    let _ = archive::remove_dir_tree(&entry.path());
+                }
+            }
+        }
+    }
+}
+
+/// 纳秒时间戳：中转与回收目录的唯一后缀。
+fn nanos() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
+
+/// 把中转目录落到最终目录：同盘走原子 `rename`，跨盘（EXDEV）退化为复制后删除中转。
+fn commit_staging(staging: &Path, target: &Path) -> std::io::Result<()> {
+    match fs::rename(staging, target) {
+        Ok(()) => Ok(()),
+        // Windows ERROR_NOT_SAME_DEVICE = 17，与 POSIX EXDEV 同值。
+        Err(err) if err.raw_os_error() == Some(17) => {
+            archive::copy_dir_tree(staging, target)?;
+            let _ = archive::remove_dir_tree(staging);
+            Ok(())
+        }
+        Err(err) => Err(err),
     }
 }
 

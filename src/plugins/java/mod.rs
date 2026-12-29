@@ -4,7 +4,9 @@ pub mod jdk;
 pub mod maven;
 
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Entity, Render, Window};
+use gpui_kit::{App, Context, Entity, Render, Window};
+
+use crate::components::design::StatusTone;
 
 use crate::plugins::java::jdk::view::JdkPanel;
 use crate::plugins::java::maven::view::MavenPanel;
@@ -18,10 +20,22 @@ pub struct JavaPanel {
 
 impl JavaPanel {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let jdk = cx.new(|cx| JdkPanel::new(window, cx));
+        let maven = cx.new(|cx| MavenPanel::new(window, cx));
+        // 子面板状态变化要透传到父视图，工作台才能刷新底部全局状态栏。
+        cx.observe(&jdk, |_, _, cx| cx.notify()).detach();
+        cx.observe(&maven, |_, _, cx| cx.notify()).detach();
         Self {
             active_tab: 0,
-            jdk: cx.new(|cx| JdkPanel::new(window, cx)),
-            maven: cx.new(|cx| MavenPanel::new(window, cx)),
+            jdk,
+            maven,
+        }
+    }
+
+    pub(crate) fn status_snapshot(&self, cx: &App) -> (String, StatusTone, bool) {
+        match self.active_tab {
+            0 => self.jdk.read(cx).status_snapshot(),
+            _ => self.maven.read(cx).status_snapshot(),
         }
     }
 
