@@ -231,11 +231,10 @@ impl Render for OperationHistoryPanel {
             .compact(),
         );
         if !self.only_failures {
-            panel = panel.stat(
-                StatisticCard::new("异常", failures.to_string())
-                    .unit("条")
-                    .compact(),
-            );
+            let abnormal = StatisticCard::new("异常", failures.to_string())
+                .unit("条")
+                .compact();
+            panel = panel.stat(if failures > 0 { abnormal.error() } else { abnormal });
         }
         panel
             .toolbar(self.render_tool(cx))

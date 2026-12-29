@@ -3,7 +3,7 @@
 //! 页头与内容区共享内边距，状态栏不带内边距、贴底通栏；状态文案由各模块通过
 //! [`Panel::status`] 传入，模块不再各自拼装外层布局与状态栏。
 
-use gpui_kit::component::separator::Separator;
+// use gpui_kit::component::separator::Separator;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use crate::components::StatisticCard;
-use crate::components::design::{SPACE_2, SPACE_3, SPACE_4, StatusTone, panel_status_bar};
+use crate::components::design::{SPACE_2, SPACE_3, StatusTone, panel_status_bar};
 use crate::components::typography::{subtitle, title};
 
 /// 三段式面板：固定页头与内容区内缩，底部状态栏通栏贴底。

@@ -5,7 +5,7 @@ use crate::components::design::{
 };
 use crate::components::typography::{caption, muted};
 use crate::components::view_switch::{ListViewMode, list_view_switch};
-use crate::components::{Panel, SectionCard, StatisticCard, icons};
+use crate::components::{Panel, StatisticCard, icons};
 
 use super::*;
 
