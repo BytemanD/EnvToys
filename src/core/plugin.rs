@@ -12,6 +12,8 @@ pub const GROUP_RUNTIME: &str = "运行时";
 pub const GROUP_MIDDLEWARE: &str = "中间件";
 /// 分组：数据存储（数据库/缓存等）。
 pub const GROUP_STORAGE: &str = "数据存储";
+/// 分组：AI 工具（Agent Skills 等）。
+pub const GROUP_AI: &str = "AI 工具";
 
 /// 一个内置/可选模块的静态描述信息。
 #[derive(Clone, Copy, Debug)]

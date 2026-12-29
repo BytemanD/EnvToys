@@ -31,6 +31,27 @@ pub fn is_github_release_url(url: &str) -> bool {
     lower.starts_with("https://github.com/") && lower.contains("/releases/download/")
 }
 
+/// 生成 GitHub API / raw 文件请求的候选地址；最后一个始终是原始地址兜底。
+/// 供在线 Skill 目录与文件内容拉取复用，与 Release 下载共用同一组镜像与开关。
+pub fn api_candidates(url: &str, enabled: bool) -> Vec<String> {
+    if !enabled || !is_github_api_or_raw_url(url) {
+        return vec![url.to_string()];
+    }
+    let mut candidates: Vec<String> = GH_PROXIES
+        .iter()
+        .map(|prefix| format!("{prefix}{url}"))
+        .collect();
+    candidates.push(url.to_string());
+    candidates
+}
+
+/// 仅对 GitHub API 与 raw 内容域名启用加速，其余地址直连。
+pub fn is_github_api_or_raw_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("https://api.github.com/")
+        || lower.starts_with("https://raw.githubusercontent.com/")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,5 +72,18 @@ mod tests {
         let other = "https://api.adoptium.net/v3/assets/latest/21/hotspot";
         assert_eq!(download_candidates(other, true), vec![other]);
         assert!(!is_github_release_url("https://github.com/adoptium/temurin21-binaries"));
+    }
+
+    #[test]
+    fn api_candidates_only_rewrite_github_api_and_raw() {
+        let api = "https://api.github.com/repos/vercel-labs/skills/git/trees/main?recursive=1";
+        let raw = "https://raw.githubusercontent.com/vercel-labs/skills/main/skills/find-skills/SKILL.md";
+        assert_eq!(api_candidates(api, true).len(), GH_PROXIES.len() + 1);
+        assert_eq!(api_candidates(raw, true).last().map(String::as_str), Some(raw));
+        assert_eq!(api_candidates(api, false), vec![api.to_string()]);
+        assert_eq!(
+            api_candidates("https://skills.sh/api/search?q=rust", true),
+            vec!["https://skills.sh/api/search?q=rust".to_string()]
+        );
     }
 }

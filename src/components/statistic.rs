@@ -2,7 +2,8 @@ use gpui::{FontWeight, Hsla, div};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, px,
+    AnyElement, App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
+    px,
 };
 // use gpui_kit::overlay::Frost;
 
@@ -135,6 +136,10 @@ impl StatisticCard {
 
 impl RenderOnce for StatisticCard {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // 多张统计卡共享同一处 `caption(...)` 调用点，若根节点没有 id，
+        // 内部 Label 的默认 CodeLocation id 会在同一帧重复，debug 构建会因
+        // 无障碍树重复节点直接 panic。这里用标签文本给根节点一个稳定 id。
+        let card_id = ElementId::Name(SharedString::from(format!("stat-card:{}", self.label)));
         // 必须在移动 icon / label / description 之前调用，此时 self 仍完整。
         let color = self.tone.color(cx);
         let border = color
@@ -151,6 +156,7 @@ impl RenderOnce for StatisticCard {
         };
 
         h_flex()
+            .id(card_id)
             .items_center()
             .when(self.compact, |this| {
                 this.min_w(px(64.)).px(px(SPACE_2)).py(px(SPACE_1))

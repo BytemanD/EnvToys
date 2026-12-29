@@ -29,8 +29,9 @@ use crate::core::elevation::is_elevated;
 use crate::core::module_prefs::{ModulePref, ModulePrefStore, ModulePrefsState};
 use crate::core::paths::AppPaths;
 use crate::core::plugin::{
-    GROUP_MIDDLEWARE, GROUP_RUNTIME, GROUP_STORAGE, PluginMeta,
+    GROUP_AI, GROUP_MIDDLEWARE, GROUP_RUNTIME, GROUP_STORAGE, PluginMeta,
 };
+use crate::plugins::agent_skill::view::AgentSkillPanel;
 use crate::plugins::java::JavaPanel;
 use crate::plugins::mysql::view::MysqlPanel;
 use crate::plugins::nacos::view::NacosPanel;
@@ -47,6 +48,7 @@ pub struct Workbench {
     nacos: Option<Entity<NacosPanel>>,
     java: Option<Entity<JavaPanel>>,
     mysql: Option<Entity<MysqlPanel>>,
+    agent_skill: Option<Entity<AgentSkillPanel>>,
     settings: Entity<SettingsPanel>,
     history: Entity<OperationHistoryPanel>,
     search_input: Entity<InputState>,
@@ -91,6 +93,7 @@ impl Workbench {
             nacos: None,
             java: None,
             mysql: None,
+            agent_skill: None,
             settings,
             history,
             search_input,
@@ -184,6 +187,11 @@ impl Workbench {
             }
             "mysql" => {
                 if let Some(panel) = &self.mysql {
+                    panel.update(cx, |panel, cx| panel.refresh_current(cx));
+                }
+            }
+            "agent-skill" => {
+                if let Some(panel) = &self.agent_skill {
                     panel.update(cx, |panel, cx| panel.refresh_current(cx));
                 }
             }
@@ -418,7 +426,7 @@ impl Workbench {
     /// 标准 Sidebar：header 真实 Input，主体分组菜单（含操作历史），footer 仅放置设置条目。
     fn render_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // 侧栏按固定分组收纳可见模块；搜索过滤后为空的分组整组隐藏。
-        const GROUP_ORDER: [&str; 3] = [GROUP_RUNTIME, GROUP_MIDDLEWARE, GROUP_STORAGE];
+        const GROUP_ORDER: [&str; 4] = [GROUP_RUNTIME, GROUP_MIDDLEWARE, GROUP_STORAGE, GROUP_AI];
         let mut buckets: Vec<(&'static str, Vec<PluginMeta>)> = GROUP_ORDER
             .iter()
             .map(|group| (*group, Vec::new()))
@@ -544,6 +552,12 @@ impl Workbench {
                 let panel = self
                     .mysql
                     .get_or_insert_with(|| cx.new(|cx| MysqlPanel::new(window, cx)));
+                panel.clone().into_any_element()
+            }
+            "agent-skill" => {
+                let panel = self
+                    .agent_skill
+                    .get_or_insert_with(|| cx.new(|cx| AgentSkillPanel::new(window, cx)));
                 panel.clone().into_any_element()
             }
             _ => self.render_placeholder(&self.active_meta(), cx),

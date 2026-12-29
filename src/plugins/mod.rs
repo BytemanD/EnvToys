@@ -1,3 +1,4 @@
+pub mod agent_skill;
 pub mod java;
 pub mod mysql;
 pub mod nacos;
@@ -5,7 +6,7 @@ pub mod pip;
 
 use crate::{
     components::icons,
-    core::plugin::{GROUP_MIDDLEWARE, GROUP_RUNTIME, GROUP_STORAGE, PluginMeta},
+    core::plugin::{GROUP_AI, GROUP_MIDDLEWARE, GROUP_RUNTIME, GROUP_STORAGE, PluginMeta},
 };
 
 /// 内置模块注册表。
@@ -47,6 +48,15 @@ pub fn registry() -> Vec<PluginMeta> {
             icon: || icons::icon_mysql_pure(),
             group: GROUP_STORAGE,
             order: 40,
+            built: true,
+        },
+        PluginMeta {
+            id: "agent-skill",
+            name: "Agent Skill",
+            description: "在线搜索 · 全局 .agents/skills 安装与卸载",
+            icon: || icons::icon_agent_skill(),
+            group: GROUP_AI,
+            order: 10,
             built: true,
         },
     ]

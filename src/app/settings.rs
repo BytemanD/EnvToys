@@ -406,7 +406,7 @@ impl Render for SettingsPanel {
                     )
                     .group(
                         SettingGroup::new()
-                        .title("下载包")
+                        .title("下载")
                         .items([
                             SettingItem::new(
                                 "安装后立即删除",
@@ -429,23 +429,6 @@ impl Render for SettingsPanel {
                             .description(
                                 "按指定时间保留已下载（启动时自动清理过期文件",
                             ),
-                        ])
-                    )
-                    .group(
-                        SettingGroup::new()
-                        .title("运行")
-                        .items([
-                            SettingItem::new(
-                                "自动状态对账",
-                                SettingField::dropdown(
-                                    refresh_options,
-                                    refresh_value,
-                                    refresh_set,
-                                ),
-                            )
-                            .description(
-                                "定时对账当前可见且已加载模块的本地状态，不改写状态栏；手动刷新会强制请求在线源",
-                            ),
                             SettingItem::new("GitHub 加速镜像", {
                                 let w = prefs_proxy.clone();
                                 SettingField::switch(
@@ -465,6 +448,23 @@ impl Render for SettingsPanel {
                             })
                             .description(
                                 "从 GitHub Releases 下载归档时优先走加速镜像，失败自动回退原址",
+                            ),
+                        ])
+                    )
+                    .group(
+                        SettingGroup::new()
+                        .title("运行")
+                        .items([
+                            SettingItem::new(
+                                "自动状态对账",
+                                SettingField::dropdown(
+                                    refresh_options,
+                                    refresh_value,
+                                    refresh_set,
+                                ),
+                            )
+                            .description(
+                                "定时对账当前可见且已加载模块的本地状态，不改写状态栏；手动刷新会强制请求在线源",
                             ),
                         ])
                     ),
