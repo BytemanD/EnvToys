@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::core::command::{CommandOutput, run_command_text_status, run_command_with_timeout};
 use crate::core::download::{DownloadPolicy, download_to_file};
+use crate::core::download_store;
 use crate::core::gh_proxy::download_candidates;
 
 /// WinSW 可执行文件名：固定放在存储根目录下，不再由用户手工指定。
@@ -27,7 +28,12 @@ pub fn ensure_winsw(storage_root: &Path, proxy_enabled: bool) -> Result<PathBuf,
     }
     fs::create_dir_all(storage_root).map_err(|err| format!("创建存储根目录失败：{err}"))?;
 
-    let temp = storage_root.join(format!(".{WINSW_FILE_NAME}.download"));
+    let temp = download_store::downloading_path(
+        &storage_root
+            .join("downloads")
+            .join("winsw")
+            .join(WINSW_FILE_NAME),
+    );
     // 单文件只有十几 MB：卡死检测放宽到 30 秒，不做低速判定，体积兜底防错误页。
     let policy = DownloadPolicy {
         stall_window: Some(Duration::from_secs(30)),
@@ -37,7 +43,10 @@ pub fn ensure_winsw(storage_root: &Path, proxy_enabled: bool) -> Result<PathBuf,
     let candidates = download_candidates(WINSW_DOWNLOAD_URL, proxy_enabled);
     let outcome = download_to_file(&candidates, &temp, &policy)
         .map_err(|err| format!("自动下载 WinSW 失败：{err}"))?;
-    fs::rename(&temp, &target).map_err(|err| format!("保存 WinSW 失败：{err}"))?;
+    if let Err(err) = fs::rename(&temp, &target) {
+        download_store::discard_archive(&temp);
+        return Err(format!("保存 WinSW 失败：{err}"));
+    }
     tracing::info!(size = outcome.size, path = %target.display(), "winsw download: completed");
     Ok(target)
 }

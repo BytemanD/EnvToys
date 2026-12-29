@@ -14,6 +14,13 @@ use crate::core::paths::AppPaths;
 const KEY_STORAGE_DIR: &str = "storage.dir";
 const KEY_JAVA_HOME: &str = "service.java_home";
 const KEY_GH_PROXY_ENABLED: &str = "service.gh_proxy_enabled";
+const KEY_DOWNLOAD_DELETE_IMMEDIATELY: &str = "download.delete_immediately";
+const KEY_DOWNLOAD_RETAIN_DAYS: &str = "download.retain_days";
+
+/// 下载包保留时间可选项（天）。
+pub const DOWNLOAD_RETAIN_DAY_OPTIONS: &[u32] = &[1, 3, 7, 14, 30];
+/// 默认下载包保留时间：1 周。
+pub const DEFAULT_DOWNLOAD_RETAIN_DAYS: u32 = 7;
 
 /// 旧「部署目录」键：其值是 `<存储目录>/apps`，迁移为存储目录时需剥去 `apps`。
 const LEGACY_DEPLOY_ROOT: &str = "deploy.root";
@@ -30,6 +37,10 @@ pub struct ServiceConfig {
     pub java_home: String,
     /// 是否通过 GitHub 加速镜像下载 GitHub Releases 归档（如 Temurin JDK）。
     pub gh_proxy_enabled: bool,
+    /// 安装成功后是否立即删除下载包；关闭时按 `download_retain_days` 保留复用。
+    pub download_delete_immediately: bool,
+    /// 下载包保留天数（后台按此清理过期文件）。
+    pub download_retain_days: u32,
 }
 
 impl Default for ServiceConfig {
@@ -42,6 +53,8 @@ impl Default for ServiceConfig {
             storage_dir: root,
             java_home: String::new(),
             gh_proxy_enabled: true,
+            download_delete_immediately: false,
+            download_retain_days: DEFAULT_DOWNLOAD_RETAIN_DAYS,
         }
     }
 }
@@ -75,6 +88,15 @@ impl ServiceConfig {
                 .pref_get(KEY_GH_PROXY_ENABLED)
                 .map(|v| parse_bool(&v))
                 .unwrap_or(true),
+            download_delete_immediately: db
+                .pref_get(KEY_DOWNLOAD_DELETE_IMMEDIATELY)
+                .map(|v| parse_bool(&v))
+                .unwrap_or(false),
+            download_retain_days: db
+                .pref_get(KEY_DOWNLOAD_RETAIN_DAYS)
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .map(|days| days.clamp(1, 365))
+                .unwrap_or(DEFAULT_DOWNLOAD_RETAIN_DAYS),
         }
     }
 
@@ -91,6 +113,11 @@ impl ServiceConfig {
         let _ = db.pref_set(KEY_STORAGE_DIR, &self.storage_dir);
         let _ = db.pref_set(KEY_JAVA_HOME, &self.java_home);
         let _ = db.pref_set(KEY_GH_PROXY_ENABLED, if self.gh_proxy_enabled { "true" } else { "false" });
+        let _ = db.pref_set(
+            KEY_DOWNLOAD_DELETE_IMMEDIATELY,
+            if self.download_delete_immediately { "true" } else { "false" },
+        );
+        let _ = db.pref_set(KEY_DOWNLOAD_RETAIN_DAYS, &self.download_retain_days.to_string());
     }
 
     /// 存储目录的 PathBuf 形态。
@@ -106,6 +133,11 @@ impl ServiceConfig {
     /// 在线版本目录等临时缓存目录：`<存储目录>/cache`（不使用 APPDATA）。
     pub fn cache_dir_path(&self) -> PathBuf {
         self.storage_dir_path().join("cache")
+    }
+
+    /// 在线下载归档与临时下载文件根目录：`<存储目录>/downloads`，其下按模块分子目录。
+    pub fn downloads_dir_path(&self) -> PathBuf {
+        self.storage_dir_path().join("downloads")
     }
 
     /// 应用日志目录：`<存储目录>/logs`。

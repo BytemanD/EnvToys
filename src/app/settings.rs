@@ -3,8 +3,9 @@
 //! 由 `Workbench` 调用，持有 `PreferencesPanel` 的弱引用与工作台的弱引用，
 //! 外观与通用配置落到 `PreferencesPanel`，模块显隐/置顶/排序落到工作台。
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable, Sizable, StyledExt as _,
+    ActiveTheme as _, Disableable, Icon, Sizable, StyledExt as _,
     button::{Button, ButtonVariants},
     group_box::GroupBoxVariant,
     h_flex,
@@ -14,13 +15,13 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, SharedString, WeakEntity, Window, div, px};
 
-use crate::components::ButtonSettingField;
-use crate::components::design::{
-    SPACE_1, SPACE_2, SPACE_4, SPACE_5, StatusBadge,
-};
+use std::path::Path;
+
+use crate::components::design::{SPACE_1, SPACE_2, SPACE_4, SPACE_5, StatusBadge};
 use crate::components::typography::{body, caption, muted};
+use crate::components::{ButtonSettingField, DropdownButtonSettingField};
 use crate::{
-    app::preferences::{PreferencesPanel, ServiceField, service_pick_button},
+    app::preferences::{PreferencesPanel, ServiceField},
     components::icons,
 };
 use crate::{
@@ -39,6 +40,8 @@ pub struct SettingsPanel {
     cache_message: String,
     /// 缓存跨 render 复用的按钮字段，保持 click 处理中的 busy 状态。
     cache_clear_field: ButtonSettingField,
+    /// 存储目录下拉按钮：主操作选择目录，下拉打开当前目录。
+    storage_dir_field: DropdownButtonSettingField,
 }
 
 impl SettingsPanel {
@@ -47,6 +50,31 @@ impl SettingsPanel {
         workbench: WeakEntity<Workbench>,
         weak_self: WeakEntity<Self>,
     ) -> Self {
+        let open_dir_prefs = prefs.downgrade();
+        let storage_dir_field = DropdownButtonSettingField::new("svc-pick-root", "选择目录", {
+            let w = prefs.downgrade();
+            move |_, _, cx| {
+                if let Some(e) = w.upgrade() {
+                    e.update(cx, |this, cx| {
+                        this.pick_service(ServiceField::StorageDir, cx)
+                    });
+                }
+            }
+        })
+        .with_icon(icons::icon_folder())
+        .with_menu_item("打开目录", Some(Icon::new(IconName::FolderOpen)), {
+            move |_, _, cx| {
+                let dir = open_dir_prefs
+                    .upgrade()
+                    .map(|e| e.read(cx).storage_dir().to_string())
+                    .unwrap_or_default();
+                if !dir.trim().is_empty()
+                    && let Err(err) = crate::core::paths::open_in_explorer(Path::new(&dir))
+                {
+                    tracing::warn!(dir, error = %err, "open storage dir failed");
+                }
+            }
+        });
         let cache_clear_field = ButtonSettingField::new("cache-clear", "清理", {
             let w = weak_self.clone();
             move |_, _, cx| {
@@ -61,6 +89,7 @@ impl SettingsPanel {
             workbench,
             cache_message: String::new(),
             cache_clear_field,
+            storage_dir_field,
         }
     }
 
@@ -100,7 +129,6 @@ impl SettingsPanel {
 impl Render for SettingsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let prefs = self.prefs.downgrade();
-        let prefs_root = prefs.clone();
         let prefs_proxy = prefs.clone();
         let storage_dir = prefs
             .upgrade()
@@ -169,6 +197,47 @@ impl Render for SettingsPanel {
                     if let Some(wb) = w.upgrade() {
                         wb.update(cx, |wb, cx| wb.restart_auto_refresh(cx));
                     }
+                }
+            }
+        };
+        let retain_options: Vec<(SharedString, SharedString)> =
+            crate::core::service_config::DOWNLOAD_RETAIN_DAY_OPTIONS
+                .iter()
+                .map(|days| (days.to_string().into(), format!("{days} 天").into()))
+                .collect();
+        let retain_value = {
+            let w = prefs.clone();
+            move |app: &App| -> SharedString {
+                w.upgrade()
+                    .map(|e| e.read(app).download_retain_days().to_string().into())
+                    .unwrap_or_else(|| "7".into())
+            }
+        };
+        let retain_set = {
+            let w = prefs.clone();
+            move |value: SharedString, cx: &mut App| {
+                if let Ok(days) = value.parse::<u32>() {
+                    if let Some(e) = w.upgrade() {
+                        e.update(cx, |this, cx| this.set_download_retain_days(days, cx));
+                    }
+                }
+            }
+        };
+        let delete_immediately_value = {
+            let w = prefs.clone();
+            move |app: &App| {
+                w.upgrade()
+                    .map(|e| e.read(app).download_delete_immediately())
+                    .unwrap_or(false)
+            }
+        };
+        let delete_immediately_set = {
+            let w = prefs.clone();
+            move |enabled, cx: &mut App| {
+                if let Some(e) = w.upgrade() {
+                    e.update(cx, |this, cx| {
+                        this.set_download_delete_immediately(enabled, cx)
+                    });
                 }
             }
         };
@@ -327,22 +396,40 @@ impl Render for SettingsPanel {
                             .items([
                                 SettingItem::new(
                                     "存储目录",
-                                    SettingField::render({
-                                        let w = prefs_root.clone();
-                                        move |_opts, _window, _cx| {
-                                            service_pick_button(
-                                                ServiceField::StorageDir,
-                                                "svc-pick-root",
-                                                w.clone(),
-                                            )
-                                        }
-                                    }),
+                                    SettingField::element(self.storage_dir_field.clone()),
                                 ).description(storage_dir),
                                 SettingItem::new(
                                     "目录缓存",
                                     SettingField::element(self.cache_clear_field.clone()),
                                 ).description(catalog_cache::cache_dir().display().to_string()),
                             ])
+                    )
+                    .group(
+                        SettingGroup::new()
+                        .title("下载包")
+                        .items([
+                            SettingItem::new(
+                                "安装后立即删除",
+                                SettingField::switch(
+                                    delete_immediately_value,
+                                    delete_immediately_set,
+                                ),
+                            )
+                            .description(
+                                "开启后安装成功即删除下载包；关闭时按保留时间留存",
+                            ),
+                            SettingItem::new(
+                                "保留时间",
+                                SettingField::dropdown(
+                                    retain_options,
+                                    retain_value,
+                                    retain_set,
+                                ),
+                            )
+                            .description(
+                                "按指定时间保留已下载（启动时自动清理过期文件",
+                            ),
+                        ])
                     )
                     .group(
                         SettingGroup::new()

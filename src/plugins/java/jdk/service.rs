@@ -17,6 +17,7 @@ use zip::ZipArchive;
 use crate::core::archive::{common_top_dir, extract_zip, remove_dir_tree};
 use crate::core::command::run_command_with_timeout;
 use crate::core::download::{DownloadPolicy, download_to_file};
+use crate::core::download_store::{self, ArchiveCheck};
 use crate::core::gh_proxy::download_candidates;
 use crate::core::service_config::ServiceConfig;
 use crate::core::user_env::{self, UserEnvOutcome};
@@ -151,7 +152,7 @@ impl JdkService {
         let install_dir = root.join(&name);
         let nanos = now_nanos();
         let staging = root.join(format!(".{name}-staging-{nanos}"));
-        let temp_zip = env::temp_dir().join(format!("envtoys-jdk-{name}-{nanos}.zip"));
+        let final_zip = download_store::archive_path("jdk", &release.archive_name);
         tracing::debug!(install_dir = %install_dir.display(), staging = %staging.display(), "jdk install: staging planned");
 
         let mut cleanup = Cleanup::new();
@@ -162,21 +163,35 @@ impl JdkService {
             let (size, hash) = hash_file(&path)?;
             (path, size, hash, false)
         } else {
-            let proxy_enabled = ServiceConfig::load().gh_proxy_enabled;
-            let candidates = download_candidates(release.url.as_str(), proxy_enabled);
-            tracing::info!(
-                url = %release.url,
-                proxy_enabled,
-                candidates = candidates.len(),
-                "jdk install: starting download"
-            );
-            let (size, hash) = download_to_temp(&candidates, &temp_zip)?;
-            cleanup.push(temp_zip.clone());
-            (temp_zip, size, hash, true)
+            let check = ArchiveCheck {
+                expected_size: (release.size > 0).then_some(release.size),
+                expected_sha256: (!release.sha256.is_empty()).then_some(release.sha256.as_str()),
+                ..Default::default()
+            };
+            if let Some(cached) = download_store::cached_archive(&final_zip, &check) {
+                let (size, hash) = hash_file(&cached)?;
+                (cached, size, hash, true)
+            } else {
+                let proxy_enabled = ServiceConfig::load().gh_proxy_enabled;
+                let candidates = download_candidates(release.url.as_str(), proxy_enabled);
+                tracing::info!(
+                    url = %release.url,
+                    proxy_enabled,
+                    candidates = candidates.len(),
+                    "jdk install: starting download"
+                );
+                let downloading = download_store::downloading_path(&final_zip);
+                let (size, hash) = download_to_temp(&candidates, &downloading)?;
+                download_store::finalize_download(&downloading, &final_zip)?;
+                (final_zip, size, hash, true)
+            }
         };
 
         tracing::info!(size, hash = %hash, "jdk install: archive staged; checksum step");
         if release.size > 0 && size != release.size {
+            if downloaded {
+                download_store::discard_archive(&archive_path);
+            }
             tracing::error!(expected = release.size, actual = size, "jdk install: size mismatch");
             return Err(format!(
                 "归档大小校验失败：期望 {} 字节，实际 {} 字节",
@@ -184,6 +199,9 @@ impl JdkService {
             ));
         }
         if !release.sha256.is_empty() && hash != release.sha256 {
+            if downloaded {
+                download_store::discard_archive(&archive_path);
+            }
             tracing::error!(expected = %release.sha256, actual = %hash, "jdk install: sha256 mismatch");
             return Err("SHA-256 校验失败：归档可能损坏或被篡改".to_string());
         }
@@ -238,7 +256,7 @@ impl JdkService {
                 format!("安装目录落盘失败: {e}")
             })?;
         if prep.downloaded {
-            let _ = fs::remove_file(&prep.archive_path);
+            download_store::delete_after_install(&prep.archive_path);
         }
         prep.cleanup.disarm();
 

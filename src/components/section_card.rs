@@ -11,7 +11,6 @@ use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 
 use crate::components::design::{self, RADIUS_LG, SPACE_1, SPACE_2, SPACE_3, SPACE_4};
-use crate::components::typography::{TextRole, Typography};
 
 /// 一张分区卡片。
 ///
@@ -88,9 +87,7 @@ impl RenderOnce for SectionCard {
                         h_flex()
                             .items_center()
                             .gap(px(SPACE_2))
-                            .when_some(self.title, |this, title| {
-                                this.child(Typography::role(TextRole::Section).child(title))
-                            }),
+                            .when_some(self.title, |this, title| this.child(title)),
                     )
                     .child(
                         h_flex()

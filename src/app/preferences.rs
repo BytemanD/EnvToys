@@ -1,11 +1,9 @@
 //! 应用偏好面板：主题模式、强调配色与通用服务运行环境配置，持久化到 SQLite 并即时应用。
 
 use gpui_kit::component::theme::{Theme, ThemeMode};
-use gpui_kit::component::{button::Button};
-use gpui_kit::{Context, SharedString, WeakEntity, Window};
+use gpui_kit::{Context, SharedString, Window};
 
 use crate::app::apply_neutral_palette;
-use crate::components::icons;
 use crate::core::paths::AppPaths;
 use crate::core::preferences::{
     PreferencesStore, PrefThemeMode, accent_palette, apply_accent,
@@ -92,6 +90,30 @@ impl PreferencesPanel {
         cx.notify();
     }
 
+    /// 安装成功后是否立即删除下载包。
+    pub fn download_delete_immediately(&self) -> bool {
+        self.service.download_delete_immediately
+    }
+
+    /// 切换「安装后立即删除下载包」并落库。
+    pub fn set_download_delete_immediately(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.service.download_delete_immediately = enabled;
+        self.service.save();
+        cx.notify();
+    }
+
+    /// 下载包保留天数。
+    pub fn download_retain_days(&self) -> u32 {
+        self.service.download_retain_days
+    }
+
+    /// 修改下载包保留天数并落库。
+    pub fn set_download_retain_days(&mut self, days: u32, cx: &mut Context<Self>) {
+        self.service.download_retain_days = days.clamp(1, 365);
+        self.service.save();
+        cx.notify();
+    }
+
     /// 目录选择在后台执行，回填后写回同一 SQLite 键值表。
     pub(crate) fn pick_service(&mut self, field: ServiceField, cx: &mut Context<Self>) {
         let current = match field {
@@ -122,21 +144,4 @@ impl PreferencesPanel {
         })
         .detach();
     }
-}
-
-/// 标准选择目录按钮；回调回填到偏好面板实体。
-pub(crate) fn service_pick_button(
-    field: ServiceField,
-    id: &'static str,
-    weak: WeakEntity<PreferencesPanel>,
-) -> Button {
-    Button::new(id)
-        .outline()
-        .icon(icons::icon_folder())
-        .label("选择目录")
-        .on_click(move |_event, _window, cx| {
-            if let Some(this) = weak.upgrade() {
-                this.update(cx, |this, cx| this.pick_service(field, cx));
-            }
-        })
 }

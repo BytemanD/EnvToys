@@ -498,11 +498,13 @@ impl MysqlPanel {
         let service = self.service.clone();
         let version_label = version.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx
+            let result: Result<MysqlInstance, String> = cx
                 .background_executor()
                 .spawn(async move {
                     let zip_path = service.prepare_online_archive(&cfg, &version, checksum.as_deref())?;
-                    service.deploy(&cfg, &zip_path, port)
+                    let instance = service.deploy(&cfg, &zip_path, port)?;
+                    crate::core::download_store::delete_after_install(&zip_path);
+                    Ok(instance)
                 })
                 .await;
             let updated = this.update(cx, |this, cx| {

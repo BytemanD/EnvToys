@@ -4,6 +4,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, px,
 };
+// use gpui_kit::overlay::Frost;
 
 use crate::components::design::{RADIUS_MD, SPACE_1, SPACE_2, SPACE_3, card_border};
 use crate::components::typography::{caption, muted};

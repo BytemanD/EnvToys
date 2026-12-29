@@ -62,6 +62,12 @@ pub fn download_to_file(
     if candidates.is_empty() {
         return Err("没有可用的下载地址".into());
     }
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("创建下载目录失败：{err}"))?;
+    }
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(policy.connect_timeout)
         .timeout_read(policy.read_timeout)

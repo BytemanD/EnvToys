@@ -24,6 +24,7 @@ use crate::components::icons;
 use crate::components::typography::{caption, title};
 use crate::app::settings::SettingsPanel;
 use crate::core::auto_refresh;
+use crate::core::download_store;
 use crate::core::elevation::is_elevated;
 use crate::core::module_prefs::{ModulePref, ModulePrefStore, ModulePrefsState};
 use crate::core::paths::AppPaths;
@@ -52,6 +53,8 @@ pub struct Workbench {
     _search_events: Subscription,
     /// 定时对账任务；偏好变更或置为关闭时丢弃旧任务即取消。
     auto_refresh_task: Option<Task<()>>,
+    /// 下载包过期清理任务：启动即静默执行一次，之后每 24 小时复查。
+    _download_cleanup_task: Task<()>,
     module_store: ModulePrefStore,
     module_prefs: ModulePrefsState,
     search_query: String,
@@ -93,6 +96,16 @@ impl Workbench {
             search_input,
             _search_events: search_events,
             auto_refresh_task: None,
+            _download_cleanup_task: cx.spawn(async move |_, cx| {
+                loop {
+                    cx.background_executor()
+                        .spawn(async { download_store::cleanup_expired() })
+                        .await;
+                    cx.background_executor()
+                        .timer(download_store::CLEANUP_INTERVAL)
+                        .await;
+                }
+            }),
             module_store,
             module_prefs,
             search_query: String::new(),

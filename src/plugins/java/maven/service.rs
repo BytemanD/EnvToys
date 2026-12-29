@@ -17,6 +17,7 @@ use zip::ZipArchive;
 use crate::core::archive::{common_top_dir, extract_zip, remove_dir_tree};
 use crate::core::command::run_command_with_timeout;
 use crate::core::download::{DownloadPolicy, download_to_file};
+use crate::core::download_store::{self, ArchiveCheck};
 use crate::core::user_env::{self, HomeEnvOutcome};
 use crate::plugins::java::jdk::service::is_managed_dir_under_root;
 use crate::plugins::java::maven::config_service::MavenConfig;
@@ -124,33 +125,46 @@ impl MavenService {
         let install_dir = root.join(&name);
         let nanos = now_nanos();
         let staging = root.join(format!(".{name}-staging-{nanos}"));
-        let temp_zip = env::temp_dir().join(format!("envtoys-maven-{name}-{nanos}.zip"));
+        let final_zip = download_store::archive_path("maven", &release.archive_name);
         let mut cleanup = Cleanup::new();
         cleanup.push(staging.clone());
 
-        // Apache 官方 `.sha512` 仅在部署时按需拉取；镜像站内容必须与官方校验值一致。
+        // Apache 官方 `.sha512` 仅在真正下载时按需拉取；复用已下载归档不走网络。
         let mut expected_sha512 = release.sha512.to_ascii_lowercase();
-        if expected_sha512.is_empty() && local_archive.is_none() && !release.url.is_empty() {
-            match feed::fetch_checksum(&feed::checksum_url(&release.version, release.family)) {
-                Ok(hash) => expected_sha512 = hash,
-                Err(err) => tracing::warn!(version = %release.version, error = %err, "maven install: checksum unavailable"),
-            }
-        }
-
         let (archive_path, hash512, downloaded, source_url) = if let Some(path) = local_archive {
             let (_, hash) = hash_file(&path)?;
             (path, hash, false, String::new())
         } else {
-            let mut candidates = download_candidates(&release.version, release.family);
-            if !release.url.is_empty() && !candidates.contains(&release.url) {
-                candidates.push(release.url.clone());
+            let check = ArchiveCheck {
+                min_bytes: MIN_ZIP_BYTES,
+                expected_sha512: (!expected_sha512.is_empty()).then_some(expected_sha512.as_str()),
+                ..Default::default()
+            };
+            if let Some(cached) = download_store::cached_archive(&final_zip, &check) {
+                let (_, hash) = hash_file(&cached)?;
+                (cached, hash, true, release.url.clone())
+            } else {
+                if expected_sha512.is_empty() && !release.url.is_empty() {
+                    match feed::fetch_checksum(&feed::checksum_url(&release.version, release.family)) {
+                        Ok(hash) => expected_sha512 = hash,
+                        Err(err) => tracing::warn!(version = %release.version, error = %err, "maven install: checksum unavailable"),
+                    }
+                }
+                let mut candidates = download_candidates(&release.version, release.family);
+                if !release.url.is_empty() && !candidates.contains(&release.url) {
+                    candidates.push(release.url.clone());
+                }
+                let downloading = download_store::downloading_path(&final_zip);
+                let outcome = download_to_temp(&candidates, &downloading)?;
+                download_store::finalize_download(&downloading, &final_zip)?;
+                (final_zip, outcome.sha512, true, outcome.url)
             }
-            let outcome = download_to_temp(&candidates, &temp_zip)?;
-            cleanup.push(temp_zip.clone());
-            (temp_zip, outcome.sha512, true, outcome.url)
         };
 
         if !expected_sha512.is_empty() && hash512 != expected_sha512 {
+            if downloaded {
+                download_store::discard_archive(&archive_path);
+            }
             return Err("SHA-512 校验失败：归档可能损坏或被镜像篡改".to_string());
         }
 
@@ -189,7 +203,7 @@ impl MavenService {
         fs::rename(&prep.staging, &prep.install_dir)
             .map_err(|e| format!("安装目录落盘失败: {e}"))?;
         if prep.downloaded {
-            let _ = fs::remove_file(&prep.archive_path);
+            download_store::delete_after_install(&prep.archive_path);
         }
         prep.cleanup.disarm();
 

@@ -61,6 +61,20 @@ impl AppPaths {
     }
 }
 
+/// 在系统文件管理器中打开目录；目录不存在时先创建，再交给系统默认程序打开。
+pub fn open_in_explorer(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path).map_err(|err| format!("创建目录失败：{err}"))?;
+    #[cfg(windows)]
+    let program = "explorer";
+    #[cfg(not(windows))]
+    let program = "xdg-open";
+    std::process::Command::new(program)
+        .arg(path)
+        .spawn()
+        .map_err(|err| format!("打开目录失败：{err}"))?;
+    Ok(())
+}
+
 #[cfg(windows)]
 fn default_config_base() -> PathBuf {
     if let Some(appdata) = non_empty_env("APPDATA") {

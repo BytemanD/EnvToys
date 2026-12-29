@@ -5,17 +5,16 @@
 //! 识别不出标 `Unknown`。离线包采用 MySQL 官方 Windows zip（`bin/mysqld.exe`），
 //! 首次部署执行 `mysqld --initialize-insecure` 初始化 data 目录（root 空密码）。
 
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 
 pub(crate) use crate::core::archive::{common_top_dir, extract_zip, remove_dir_tree};
 use crate::core::command::{CommandOutput, run_command_with_timeout, spawn_detached};
 use crate::core::download::{DownloadPolicy, download_to_file};
+use crate::core::download_store::{self, ArchiveCheck};
 use crate::core::winsw::{
     ACTION_TIMEOUT, INSTALL_TIMEOUT, STATUS_TIMEOUT, action_args, escape_xml, failed_output,
     first_line, is_not_installed, now_epoch_secs, parse_status, probe_service_status, run_winsw,
@@ -341,52 +340,45 @@ impl MysqlService {
         parse_status(&output)
     }
 
-    /// 在线压缩包缓存目录：`<存储目录>/apps/mysql/downloads`。
+    /// 在线压缩包目录：`<存储目录>/downloads/mysql`。
     pub fn download_dir(&self, cfg: &MysqlConfig) -> PathBuf {
-        cfg.deploy_root_path().join("mysql").join("downloads")
+        cfg.service.downloads_dir_path().join("mysql")
     }
 
     /// 在线下载指定版本的 Windows zip，返回可直接交给 `deploy` 的本地路径。
     ///
-    /// 已缓存且校验值匹配的包直接复用；否则按官方 CDN / 国内镜像 / 官方归档顺序尝试，
-    /// 校验最小体积与可选 SHA-256 后原子落盘，避免半截包污染缓存。
+    /// 已有通过校验的归档直接复用（不联网）；否则按官方 CDN / 国内镜像 / 官方归档顺序尝试，
+    /// 先写 `.downloading`，校验最小体积与可选 SHA-256 后原子改名为最终文件。
     pub fn prepare_online_archive(
         &self,
         cfg: &MysqlConfig,
         version: &str,
         sha256: Option<&str>,
     ) -> Result<PathBuf, String> {
+        let target = self.download_dir(cfg).join(feed::archive_name(version));
+        let check = ArchiveCheck {
+            min_bytes: MIN_ARCHIVE_BYTES,
+            expected_sha256: sha256,
+            ..Default::default()
+        };
+        if let Some(cached) = download_store::cached_archive(&target, &check) {
+            return Ok(cached);
+        }
+
         let candidates = download_candidates(version);
         if candidates.is_empty() {
             return Err(format!("无法为版本 {version} 生成下载地址"));
         }
-        let dir = self.download_dir(cfg);
-        fs::create_dir_all(&dir).map_err(|e| format!("创建下载缓存目录失败: {e}"))?;
-        let target = dir.join(feed::archive_name(version));
-        let temp = dir.join(format!("{}.part", feed::archive_name(version)));
-
-        if target.is_file() {
-            let cached = hash_file(&target)?;
-            if cached.0 >= MIN_ARCHIVE_BYTES
-                && sha256.is_none_or(|expected| cached.1 == expected.to_ascii_lowercase())
-            {
-                return Ok(target);
-            }
-            let _ = fs::remove_file(&target);
-        }
-
+        let downloading = download_store::downloading_path(&target);
         let mut errors = Vec::new();
         for (idx, url) in candidates.iter().enumerate() {
-            match download_candidate(url, &temp, sha256) {
+            match download_candidate(url, &downloading, sha256) {
                 Ok(()) => {
-                    if let Err(err) = fs::rename(&temp, &target) {
-                        let _ = fs::remove_file(&temp);
-                        return Err(format!("保存下载归档失败: {err}"));
-                    }
+                    download_store::finalize_download(&downloading, &target)?;
                     return Ok(target);
                 }
                 Err(err) => {
-                    let _ = fs::remove_file(&temp);
+                    download_store::discard_archive(&downloading);
                     errors.push(format!("{url}: {err}"));
                 }
             }
@@ -410,25 +402,6 @@ fn download_candidate(url: &str, dest: &Path, expected_sha256: Option<&str>) -> 
         return Err("SHA-256 校验失败：归档可能损坏或被篡改".into());
     }
     Ok(())
-}
-
-/// 计算文件体积与 SHA-256（流式）。
-fn hash_file(path: &Path) -> Result<(u64, String), String> {
-    let mut file = File::open(path).map_err(|e| format!("读取归档失败: {e}"))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 128 * 1024];
-    let mut total = 0u64;
-    loop {
-        let read = file
-            .read(&mut buf)
-            .map_err(|e| format!("读取归档失败: {e}"))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buf[..read]);
-        total += read as u64;
-    }
-    Ok((total, hex::encode(hasher.finalize())))
 }
 
 /// 从文件名 / 目录名中解析 MySQL 版本号；识别不出返回 `None`。
@@ -797,18 +770,6 @@ mod tests {
     }
 
     #[test]
-    fn hash_file_reports_size_and_sha256() {
-        let dir = temp_dir("hash");
-        let path = dir.join("sample.zip");
-        fs::write(&path, b"mysql-archive-bytes").expect("write");
-        let (size, hash) = hash_file(&path).expect("hash");
-        assert_eq!(size, 19);
-        assert_eq!(hash.len(), 64);
-        assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn prepare_online_archive_reuses_verified_cache_without_network() {
         let dir = temp_dir("cache");
         let cfg = test_config(&dir);
@@ -818,7 +779,10 @@ mod tests {
         fs::create_dir_all(cached.parent().unwrap()).expect("create cache dir");
         let content = vec![b'z'; MIN_ARCHIVE_BYTES as usize + 1];
         fs::write(&cached, &content).expect("write cache");
-        let (_, sha) = hash_file(&cached).expect("hash cache");
+        let sha = download_store::hash_archive(&cached, true, false)
+            .expect("hash cache")
+            .0
+            .expect("sha256");
 
         let result = service
             .prepare_online_archive(&cfg, "8.0.46", Some(&sha))

@@ -5,6 +5,7 @@ pub mod command;
 pub mod db;
 pub mod debounce;
 pub mod download;
+pub mod download_store;
 pub mod elevation;
 pub mod gh_proxy;
 pub mod log;
