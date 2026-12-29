@@ -101,6 +101,23 @@ pub fn icon_refresh() -> Icon {
     Icon::new(IconName::RefreshCw)
 }
 
+// 主题模式：跟随系统 / 浅色 / 深色
+pub fn icon_theme_system() -> Icon {
+    Icon::new(IconName::SunMoon).size(px(15.))
+}
+
+pub fn icon_theme_light() -> Icon {
+    Icon::new(IconName::SunMedium).size(px(15.))
+}
+
+pub fn icon_theme_dark() -> Icon {
+    Icon::new(IconName::Moon).size(px(15.))
+}
+
+pub fn icon_task() -> Icon {
+    Icon::new(IconName::ListTodo).size(px(15.))
+}
+
 pub fn icon_folder() -> Icon {
     Icon::new(IconName::Folder)
 }

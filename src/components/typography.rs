@@ -4,6 +4,7 @@
 //! 需要覆盖颜色、截断、等宽数字或行高时，可继续链式调用 `Styled` 方法。
 
 use std::panic::Location;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, label::Label};
 use gpui_kit::{
@@ -58,18 +59,17 @@ impl TextRole {
     }
 }
 
-/// 节点 id：调用点 + 文本内容哈希。
+/// 节点 id：调用点 + 进程内自增序号。
 ///
-/// 只取调用点会让「同一处代码循环生成的文本」共用同一个 id：gpui 在无障碍连接时
-/// 对同帧重复 id 直接 panic（debug 构建），release 则静默丢弃节点。加上内容哈希后，
-/// 同调用点的不同文本各得其 id；文本未变时 id 也保持稳定，不影响元素状态复用。
-fn content_id(location: &Location, text: &str) -> ElementId {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in text.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    ElementId::Name(SharedString::from(format!("typography:{location}:{hash:016x}")))
+/// 不能只靠调用点或「调用点 + 文本」：同一处代码循环或并列生成的文本，文本可能完全相同
+/// （例如详情里的「名称」与「目录名」），gpui 对同帧重复 id 直接 panic（debug），
+/// release 则静默丢弃节点。自增序号保证每次构造的 id 唯一，调用点只用于定位问题。
+fn unique_id(location: &Location) -> ElementId {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    ElementId::Name(SharedString::from(format!(
+        "typography:{location}:{seq}"
+    )))
 }
 
 /// 语义化文本标签，底层交给 gpui-component 的 `Label` 渲染。
@@ -87,7 +87,7 @@ impl Typography {
         let text = text.into();
         Self {
             role,
-            id: content_id(Location::caller(), &text),
+            id: unique_id(Location::caller()),
             text,
             style: StyleRefinement::default(),
         }
@@ -200,4 +200,19 @@ pub fn h3(content: impl Into<SharedString>) -> Typography {
 #[track_caller]
 pub fn h4(content: impl Into<SharedString>) -> Typography {
     Typography::new(TextRole::H4, content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 同一处调用生成的相同文本必须拿到不同 id，否则同帧会撞 a11y 节点。
+    #[test]
+    fn repeated_text_gets_unique_ids() {
+        let location = Location::caller();
+        assert_ne!(
+            unique_id(&location).to_string(),
+            unique_id(&location).to_string()
+        );
+    }
 }

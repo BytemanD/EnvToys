@@ -4,6 +4,7 @@
 //! 只渲染占位卡片，业务按钮后置，不冒充可用。视觉参照本机 Arke 截图的深色紧凑
 //! GPUI 质感：中性深色分层、紧凑间距、细边框与选中行层次。
 
+use gpui_kit::component::badge::Badge;
 use gpui_kit::component::input::{AnyInputState, Input, InputEvent, InputState};
 
 use std::time::Duration;
@@ -14,28 +15,34 @@ use gpui_kit::component::sidebar::{
 };
 use gpui_kit::component::{
     ActiveTheme as _, Selectable, Sizable, StyledExt as _, TitleBar, WindowExt as _,
-    button::{Button, ButtonVariants as _}, h_flex, hover_card::HoverCard, scroll::ScrollableElement as _,
-    spinner::Spinner, tag::Tag, v_flex,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    hover_card::HoverCard,
+    scroll::ScrollableElement as _,
+    spinner::Spinner,
+    tag::Tag,
+    v_flex,
 };
-use gpui_kit::{AnyElement, App, Context, Entity, KeyDownEvent, Subscription, Task, Window, div, px};
 use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, App, Context, Entity, KeyDownEvent, Subscription, Task, Window, div, px,
+};
 
 use crate::app::operation_history::OperationHistoryPanel;
 use crate::app::preferences::PreferencesPanel;
-use crate::components::design::StatusTone;
-use crate::components::icons;
-use crate::components::typography::{caption, title};
 use crate::app::settings::SettingsPanel;
 use crate::app::tasks_view::TasksView;
+use crate::components::design::StatusTone;
+use crate::components::icons;
+use crate::components::theme_toggle::theme_toggle;
+use crate::components::typography::{caption, title};
 use crate::core::auto_refresh;
 use crate::core::download_store;
 use crate::core::elevation::is_elevated;
 use crate::core::module_prefs::{ModulePref, ModulePrefStore, ModulePrefsState};
 use crate::core::paths::AppPaths;
+use crate::core::plugin::{GROUP_AI, GROUP_MIDDLEWARE, GROUP_RUNTIME, GROUP_STORAGE, PluginMeta};
 use crate::core::task_center::TaskCenter;
-use crate::core::plugin::{
-    GROUP_AI, GROUP_MIDDLEWARE, GROUP_RUNTIME, GROUP_STORAGE, PluginMeta,
-};
 use crate::plugins::agent_skill::view::AgentSkillPanel;
 use crate::plugins::java::JavaPanel;
 use crate::plugins::mysql::view::MysqlPanel;
@@ -59,6 +66,8 @@ pub struct Workbench {
     /// 状态文字点击后展示的运行中任务；持久持有，避免状态栏刷新时反复创建。
     running_tasks: Entity<TasksView>,
     settings: Entity<SettingsPanel>,
+    /// 偏好设置实体：底部状态栏的主题快捷切换与设置页共用同一处状态。
+    prefs: Entity<PreferencesPanel>,
     history: Entity<OperationHistoryPanel>,
     search_input: Entity<InputState>,
     _search_events: Subscription,
@@ -77,10 +86,11 @@ impl Workbench {
         let pip = cx.new(|cx| PipPanel::new(window, cx));
         let prefs = cx.new(|cx| PreferencesPanel::new(window, cx));
         let workbench_weak = cx.entity().downgrade();
-        let settings = cx.new(|cx| {
-            SettingsPanel::new(prefs.clone(), workbench_weak, cx.weak_entity())
-        });
+        let settings =
+            cx.new(|cx| SettingsPanel::new(prefs.clone(), workbench_weak, cx.weak_entity()));
         let history = cx.new(|cx| OperationHistoryPanel::new(window, cx));
+        // 主题切换后状态栏上的模式图标要跟着变。
+        cx.observe(&prefs, |_, _, cx| cx.notify()).detach();
         // 当前模块的状态变化只需要重绘工作台底部，不再在各面板里单独渲染状态栏。
         cx.observe(&pip, |_, _, cx| cx.notify()).detach();
         cx.observe(&history, |_, _, cx| cx.notify()).detach();
@@ -113,6 +123,7 @@ impl Workbench {
             tasks,
             running_tasks,
             settings,
+            prefs,
             history,
             search_input,
             _search_events: search_events,
@@ -150,9 +161,10 @@ impl Workbench {
             cx.observe(&panel, |_, _, cx| cx.notify()).detach();
             self.java = Some(panel);
         }
-        self.java.as_ref().unwrap().update(cx, |panel, cx| {
-            panel.set_active_tab(tab, cx)
-        });
+        self.java
+            .as_ref()
+            .unwrap()
+            .update(cx, |panel, cx| panel.set_active_tab(tab, cx));
     }
 
     fn open_settings(&mut self, cx: &mut Context<Self>) {
@@ -164,7 +176,8 @@ impl Workbench {
     fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_history = true;
         self.show_settings = false;
-        self.history.update(cx, |history, cx| history.refresh(window, cx));
+        self.history
+            .update(cx, |history, cx| history.refresh(window, cx));
         cx.notify();
     }
 
@@ -291,7 +304,12 @@ impl Workbench {
             return;
         };
         for (module_id, order) in orders {
-            if let Some(pref) = self.module_prefs.modules.iter_mut().find(|p| p.id == module_id) {
+            if let Some(pref) = self
+                .module_prefs
+                .modules
+                .iter_mut()
+                .find(|p| p.id == module_id)
+            {
                 pref.order = order;
             }
         }
@@ -304,7 +322,9 @@ fn sync_module_prefs(store: &ModulePrefStore) -> ModulePrefsState {
     let entries = registry();
     let mut state = store.load();
     let valid: Vec<&str> = entries.iter().map(|meta| meta.id).collect();
-    state.modules.retain(|pref| valid.contains(&pref.id.as_str()));
+    state
+        .modules
+        .retain(|pref| valid.contains(&pref.id.as_str()));
     let known: Vec<String> = state.modules.iter().map(|pref| pref.id.clone()).collect();
     for (idx, meta) in entries.iter().enumerate() {
         if !known.iter().any(|id| id == meta.id) {
@@ -320,7 +340,6 @@ fn sync_module_prefs(store: &ModulePrefStore) -> ModulePrefsState {
     let _ = store.save(&state);
     state
 }
-
 
 /// 按「置顶优先 → 排序值 → 注册表默认顺序」排列所有已登记模块。
 fn sorted_module_pairs(
@@ -468,7 +487,8 @@ impl Workbench {
             .map(|(label, metas)| {
                 let mut menu = SidebarMenu::new();
                 for meta in metas {
-                    let selected = !self.show_settings && !self.show_history && self.selected == meta.id;
+                    let selected =
+                        !self.show_settings && !self.show_history && self.selected == meta.id;
                     let id = meta.id;
                     // Java 用侧栏子菜单代替面板内 TabBar：点击父项或 JDK 子项显示 JDK，Maven 子项切换子面板。
                     if id == "jdk" {
@@ -507,12 +527,11 @@ impl Workbench {
                         .id(id)
                         .icon((meta.icon)())
                         .active(selected)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_plugin(id, cx)
-                        }));
+                        .on_click(cx.listener(move |this, _, _, cx| this.select_plugin(id, cx)));
                     if !meta.built {
-                        item = item
-                            .suffix(|_window, _cx| Tag::secondary().small().child(div().child("占位")));
+                        item = item.suffix(|_window, _cx| {
+                            Tag::secondary().small().child(div().child("占位"))
+                        });
                     }
                     menu = menu.child(item);
                 }
@@ -526,10 +545,7 @@ impl Workbench {
             .icon(icons::icon_history())
             .active(self.show_history)
             .on_click(cx.listener(|this, _, window, cx| this.open_history(window, cx)));
-        groups.push(
-            SidebarGroup::new("系统")
-                .child(SidebarMenu::new().child(history_item)),
-        );
+        groups.push(SidebarGroup::new("系统").child(SidebarMenu::new().child(history_item)));
 
         let settings_item = SidebarMenuItem::new("设置")
             .id("nav-settings")
@@ -537,18 +553,19 @@ impl Workbench {
             .active(self.show_settings)
             .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)));
         // Footer 只放一个条目，容器级 selected/hover 恰好对应「设置」这一个目标。
-        let footer = SidebarFooter::new()
-            .selected(self.show_settings)
-            .child(settings_item.render("nav-settings", window, cx).into_any_element());
+        let footer = SidebarFooter::new().selected(self.show_settings).child(
+            settings_item
+                .render("nav-settings", window, cx)
+                .into_any_element(),
+        );
 
         Sidebar::new("workbench-sidebar")
             .collapsible(SidebarCollapsible::None)
             .w(px(186.))
             .header(
-                v_flex().flex_1().child(
-                    Input::new(&self.search_input)
-                        .aria_label("搜索模块"),
-                ),
+                v_flex()
+                    .flex_1()
+                    .child(Input::new(&self.search_input).aria_label("搜索模块")),
             )
             .children(groups)
             .footer(footer)
@@ -590,7 +607,11 @@ impl Workbench {
                     cx.observe(&panel, |_, _, cx| cx.notify()).detach();
                     self.agent_skill = Some(panel);
                 }
-                self.agent_skill.as_ref().unwrap().clone().into_any_element()
+                self.agent_skill
+                    .as_ref()
+                    .unwrap()
+                    .clone()
+                    .into_any_element()
             }
             _ => self.render_placeholder(&self.active_meta(), cx),
         }
@@ -629,9 +650,18 @@ impl Workbench {
         }
         match self.selected.as_str() {
             "pip" => Some(self.pip.read(cx).status_snapshot()),
-            "nacos" => self.nacos.as_ref().map(|panel| panel.read(cx).status_snapshot()),
-            "jdk" => self.java.as_ref().map(|panel| panel.read(cx).status_snapshot(cx)),
-            "mysql" => self.mysql.as_ref().map(|panel| panel.read(cx).status_snapshot()),
+            "nacos" => self
+                .nacos
+                .as_ref()
+                .map(|panel| panel.read(cx).status_snapshot()),
+            "jdk" => self
+                .java
+                .as_ref()
+                .map(|panel| panel.read(cx).status_snapshot(cx)),
+            "mysql" => self
+                .mysql
+                .as_ref()
+                .map(|panel| panel.read(cx).status_snapshot()),
             "agent-skill" => self
                 .agent_skill
                 .as_ref()
@@ -640,7 +670,7 @@ impl Workbench {
         }
     }
 
-    /// 全局状态栏：左侧只显示当前模块状态，右侧汇总全局运行中任务与任务入口。
+    /// 全局状态栏：左侧主题快捷切换，中段是当前模块状态，右侧是任务入口。
     fn render_status_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let running = self.tasks.read(cx).running_count();
         let (text, tone, busy) = self
@@ -663,16 +693,13 @@ impl Workbench {
                 })
                 .into_any_element()
         } else {
-            div()
-                .max_w(px(420.))
-                .child(status_text)
-                .into_any_element()
+            div().max_w(px(420.)).child(status_text).into_any_element()
         };
 
         h_flex()
             .id("global-status-bar")
             .w_full()
-            .h(px(24.))
+            .h(px(34.))
             .flex_shrink_0()
             .items_center()
             .gap(px(8.))
@@ -680,33 +707,33 @@ impl Workbench {
             .bg(cx.theme().background)
             .border_t_1()
             .border_color(cx.theme().border)
+            .child(theme_toggle(
+                self.prefs.read(cx).mode(),
+                cx.listener(|this, _, _, cx| {
+                    let prefs = this.prefs.clone();
+                    prefs.update(cx, |prefs, cx| prefs.cycle_mode(cx));
+                }),
+            ))
+            .child(div().flex_1())
             .child(
                 h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(6.))
-                    .when(busy, |this| this.child(Spinner::new().xsmall()))
-                    .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(color))
-                    .child(status_entry),
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(6.))
+                .when(busy, |this| this.child(Spinner::new().small()))
+                .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(color))
+                .child(status_entry),
             )
-            .when(running > 0, |this| {
-                this.child(
-                    caption(format!("正在运行 {running} 个任务"))
-                        .color(cx.theme().foreground),
-                )
-            })
+            .child(div().flex_1())
             .child(
-                Button::new("open-tasks")
-                    .ghost()
-                    .xsmall()
-                    .icon(icons::icon_history())
-                    .label(if running > 0 {
-                        format!("任务 · {running}")
-                    } else {
-                        "任务".to_string()
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| this.open_tasks(window, cx))),
+                Badge::new().count(running).color(cx.theme().info).child(
+                    Button::new("open-tasks")
+                        .ghost()
+                        .small()
+                        .icon(icons::icon_task())
+                        .on_click(cx.listener(|this, _, window, cx| this.open_tasks(window, cx))),
+                ),
             )
             .into_any_element()
     }
@@ -720,29 +747,24 @@ impl Workbench {
         window.open_sheet(cx, move |sheet, _window, _cx| {
             let view = view.clone();
             let tasks_clear = tasks_clear.clone();
-            sheet
-                .title("任务")
-                .size(px(460.))
-                .child(view)
-                .footer(
-                    h_flex()
-                        .justify_end()
-                        .child(
-                            Button::new("tasks-clear-finished")
-                                .ghost()
-                                .small()
-                                .label("清除已结束")
-                                .on_click(move |_event, _window, cx| {
-                                    tasks_clear.clone().update(cx, |tasks, cx| {
-                                        tasks.clear_finished(cx)
-                                    });
-                                }),
-                        ),
-                )
+            sheet.title("任务").size(px(460.)).child(view).footer(
+                h_flex().justify_end().child(
+                    Button::new("tasks-clear-finished")
+                        .ghost()
+                        .small()
+                        .label("清除已结束")
+                        .on_click(move |_event, _window, cx| {
+                            tasks_clear
+                                .clone()
+                                .update(cx, |tasks, cx| tasks.clear_finished(cx));
+                        }),
+                ),
+            )
         });
     }
 
-    fn render_placeholder(&self, meta: &PluginMeta, _cx: &mut Context<Self>) -> AnyElement {        v_flex()
+    fn render_placeholder(&self, meta: &PluginMeta, _cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
             .size_full()
             .items_center()
             .justify_center()
@@ -752,13 +774,9 @@ impl Workbench {
             .child(title(meta.name))
             .child(caption(meta.description))
             .child(Tag::secondary().child(div().child("占位模块")))
-            .child(caption(
-                "业务功能后置，当前版本仅展示界面布局与导航。",
-            ))
+            .child(caption("业务功能后置，当前版本仅展示界面布局与导航。"))
             .into_any_element()
     }
-
-
 }
 #[cfg(test)]
 mod tests {
@@ -830,9 +848,24 @@ mod tests {
         let entries = registry();
         let state = ModulePrefsState {
             modules: vec![
-                ModulePref { id: "pip".into(), visible: true, pinned: false, order: 30 },
-                ModulePref { id: "nacos".into(), visible: true, pinned: false, order: 10 },
-                ModulePref { id: "mysql".into(), visible: true, pinned: true, order: 20 },
+                ModulePref {
+                    id: "pip".into(),
+                    visible: true,
+                    pinned: false,
+                    order: 30,
+                },
+                ModulePref {
+                    id: "nacos".into(),
+                    visible: true,
+                    pinned: false,
+                    order: 10,
+                },
+                ModulePref {
+                    id: "mysql".into(),
+                    visible: true,
+                    pinned: true,
+                    order: 20,
+                },
             ],
         };
         let ids: Vec<&str> = sorted_module_pairs(&state, &entries)
@@ -847,9 +880,24 @@ mod tests {
         let entries = registry();
         let state = ModulePrefsState {
             modules: vec![
-                ModulePref { id: "pip".into(), visible: true, pinned: false, order: 10 },
-                ModulePref { id: "nacos".into(), visible: true, pinned: false, order: 20 },
-                ModulePref { id: "mysql".into(), visible: true, pinned: false, order: 30 },
+                ModulePref {
+                    id: "pip".into(),
+                    visible: true,
+                    pinned: false,
+                    order: 10,
+                },
+                ModulePref {
+                    id: "nacos".into(),
+                    visible: true,
+                    pinned: false,
+                    order: 20,
+                },
+                ModulePref {
+                    id: "mysql".into(),
+                    visible: true,
+                    pinned: false,
+                    order: 30,
+                },
             ],
         };
         let orders = swapped_orders(&state, &entries, "nacos", -1).expect("swap within group");
@@ -863,7 +911,12 @@ mod tests {
 
         // 跨置顶分组移动不允许。
         let mut pinned = state;
-        pinned.modules.iter_mut().find(|p| p.id == "mysql").unwrap().pinned = true;
+        pinned
+            .modules
+            .iter_mut()
+            .find(|p| p.id == "mysql")
+            .unwrap()
+            .pinned = true;
         assert!(swapped_orders(&pinned, &entries, "mysql", -1).is_none());
         assert!(swapped_orders(&pinned, &entries, "nacos", 1).is_none());
     }

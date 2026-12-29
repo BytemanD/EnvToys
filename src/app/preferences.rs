@@ -43,6 +43,16 @@ impl PreferencesPanel {
         self.mode.as_str().into()
     }
 
+    /// 当前主题模式。
+    pub(crate) fn mode(&self) -> PrefThemeMode {
+        self.mode
+    }
+
+    /// 快捷入口：按「跟随系统 → 浅色 → 深色」轮转一次。
+    pub(crate) fn cycle_mode(&mut self, cx: &mut Context<Self>) {
+        self.select_mode(self.mode.next(), cx);
+    }
+
     /// 当前强调色标识（下拉值）。
     pub fn accent_id(&self) -> SharedString {
         self.accent_id.clone().into()

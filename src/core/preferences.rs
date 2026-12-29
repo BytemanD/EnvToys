@@ -61,6 +61,15 @@ impl PrefThemeMode {
             ("dark", "深色"),
         ]
     }
+
+    /// 快捷切换顺序：跟随系统 → 浅色 → 深色 → 跟随系统。
+    pub fn next(self) -> Self {
+        match self {
+            Self::System => Self::Light,
+            Self::Light => Self::Dark,
+            Self::Dark => Self::System,
+        }
+    }
 }
 
 /// 一组强调配色。颜色以 hex 保存，应用主题时再转为 `Hsla`（`rgb` 不是 const fn）。
@@ -217,6 +226,13 @@ mod tests {
         ] {
             assert_eq!(PrefThemeMode::from_str(mode.as_str()), mode);
         }
+    }
+
+    #[test]
+    fn theme_mode_cycles_through_all_states() {
+        assert_eq!(PrefThemeMode::System.next(), PrefThemeMode::Light);
+        assert_eq!(PrefThemeMode::Light.next(), PrefThemeMode::Dark);
+        assert_eq!(PrefThemeMode::Dark.next(), PrefThemeMode::System);
     }
 
     #[test]
