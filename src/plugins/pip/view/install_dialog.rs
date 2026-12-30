@@ -205,7 +205,6 @@ impl PipPanel {
             cx.notify();
             return;
         };
-        self.install_spec(env, spec, cx);
-        let _ = window;
+        self.install_spec(env, spec, window, cx);
     }
 }

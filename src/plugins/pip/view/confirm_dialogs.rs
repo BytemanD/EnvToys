@@ -78,6 +78,7 @@ impl PipPanel {
                                                 &env_confirm.python_path,
                                                 &env_confirm.manager,
                                                 &pkg_confirm,
+                                                window,
                                                 cx,
                                             );
                                         });
@@ -149,6 +150,7 @@ impl PipPanel {
                                             this.uninstall_package_confirm(
                                                 env_confirm.clone(),
                                                 name_confirm.clone(),
+                                                window,
                                                 cx,
                                             );
                                         });

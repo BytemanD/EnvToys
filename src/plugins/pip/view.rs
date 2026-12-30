@@ -27,8 +27,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, FocusHandle, SharedString, Subscription, Window, div, px};
 
 use crate::components::design::{SharedRowSelection, StatusTone, row_selection};
+use crate::components::ModuleStatus;
 use crate::components::typography::{caption, label};
 use crate::components::icons;
+use crate::core::task_center::{TaskCenter, finish_task};
 use crate::plugins::pip::cache_service::UvCacheService;
 use crate::plugins::pip::config_service::{UV_MIRRORS, UvConfigService, UvIndexConfig};
 use crate::plugins::pip::detail::PackageDetailPanel;
@@ -49,6 +51,7 @@ enum CacheAction {
 pub struct PipPanel {
     env_service: PythonEnvService,
     package_service: PipPackageService,
+    tasks: Entity<TaskCenter>,
     envs: Vec<PythonEnvironment>,
     selected_env: Option<usize>,
     pub(super) packages: Vec<PackageRow>,
@@ -65,8 +68,7 @@ pub struct PipPanel {
     pub(super) upgrading: Option<String>,
     /// 正在安装 / 卸载的包名或规格，仅对应行与操作按钮进入忙碌态；不阻塞整表。
     pub(super) installing: Option<String>,
-    status: String,
-    status_tone: StatusTone,
+    status: ModuleStatus,
     /// 安装弹窗：包名输入框。
     install_pkg_input: Entity<InputState>,
     _install_pkg_events: Subscription,
@@ -100,7 +102,7 @@ pub struct PipPanel {
 }
 
 impl PipPanel {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(tasks: Entity<TaskCenter>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let env_service = PythonEnvService::default();
         let envs = env_service.load_imported();
         let selected_env = (!envs.is_empty()).then_some(0);
@@ -162,6 +164,7 @@ impl PipPanel {
         let mut this = Self {
             env_service,
             package_service,
+            tasks,
             envs,
             selected_env,
             packages: Vec::new(),
@@ -172,8 +175,7 @@ impl PipPanel {
             outdated_busy: false,
             upgrading: None,
             installing: None,
-            status: "就绪".into(),
-            status_tone: StatusTone::Info,
+            status: ModuleStatus::idle(),
             install_pkg_input,
             _install_pkg_events: install_events,
             versions: Vec::new(),
@@ -252,15 +254,26 @@ impl PipPanel {
     }
 
     fn set_status(&mut self, text: impl Into<String>, tone: StatusTone) {
-        self.status = text.into();
-        self.status_tone = tone;
+        self.status.summarize(text, tone);
+    }
+
+    fn begin_activity(&mut self, text: impl Into<String>) {
+        self.status.begin(text);
+    }
+
+    fn settle(&mut self) {
+        self.status.settle();
+    }
+
+    fn settle_to(&mut self, text: impl Into<String>, tone: StatusTone) {
+        self.status.settle_to(text, tone);
     }
 
     pub(crate) fn status_snapshot(&self) -> (String, StatusTone, bool) {
         (
-            self.status.clone(),
-            self.status_tone,
-            self.upgrading.is_some() || self.installing.is_some(),
+            self.status.text().to_string(),
+            self.status.tone(),
+            self.status.busy() || self.upgrading.is_some() || self.installing.is_some(),
         )
     }
 
@@ -317,7 +330,7 @@ impl PipPanel {
     }
 
     /// 通过目录选择器导入一个虚拟环境并持久化。
-    fn import_environment(&mut self, cx: &mut Context<Self>) {
+    fn import_environment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.importing {
             return;
         }
@@ -326,7 +339,8 @@ impl PipPanel {
         cx.notify();
 
         let service = self.env_service.clone();
-        cx.spawn(async move |this, cx| {
+        let tasks = self.tasks.clone();
+        cx.spawn_in(window, async move |this, cx| {
             // 目录选择器放在后台线程执行，避免阻塞 UI 线程。
             let picked = cx
                 .background_executor()
@@ -340,49 +354,53 @@ impl PipPanel {
                 });
                 return;
             };
+            let path = dir.to_string_lossy().trim().to_string();
+            let import_path = path.clone();
+            let task_id = tasks.update(cx, |tasks, cx| {
+                tasks.start("Pip", "导入环境", "pip:import-env", cx)
+            });
             let _ = this.update(cx, |this, cx| {
-                this.set_status("正在导入环境…", StatusTone::Working);
+                this.begin_activity("正在导入环境…");
                 cx.notify();
             });
-            let path = dir.to_string_lossy().trim().to_string();
             let result = cx
                 .background_executor()
-                .spawn(async move { service.import_from_path(&path) })
+                .spawn(async move { service.import_from_path(&import_path) })
                 .await;
+            let (ok, msg, target) = match &result {
+                Ok(env) => (
+                    true,
+                    format!("已导入环境：{}", env.name),
+                    env.python_path.clone(),
+                ),
+                Err(err) => (false, format!("导入失败：{err}"), path.clone()),
+            };
+            if ok {
+                crate::core::operation_log::record_success("Pip", "导入环境", &target, &msg);
+            } else {
+                crate::core::operation_log::record_failure(
+                    "Pip", "导入环境", &target, "导入环境失败", &msg,
+                );
+            }
+            finish_task(&tasks, task_id, ok, msg.clone(), cx);
             let _ = this.update(cx, |this, cx| {
                 this.importing = false;
                 match result {
                     Ok(env) => {
-                        let path = env.python_path.clone();
+                        let env_path = env.python_path.clone();
                         this.envs = this.env_service.add_imported(env);
                         this.selected_env = this
                             .envs
                             .iter()
-                            .position(|item| same_path(&item.python_path, &path));
-                        let name = this
-                            .selected_env
-                            .and_then(|idx| this.envs.get(idx))
-                            .map(|env| env.name.clone())
-                            .unwrap_or_default();
+                            .position(|item| same_path(&item.python_path, &env_path));
                         this.packages.clear();
                         this.clear_package_selection();
                         this.refresh_table(cx);
-                        let msg = format!("已导入环境：{name}");
-                        crate::core::operation_log::record_success(
-                            "Pip", "导入环境", &path, &msg,
-                        );
-                        this.set_status(msg, StatusTone::Info);
+                        this.settle();
                         this.load_packages(cx);
                     }
-                    Err(err) => {
-                        crate::core::operation_log::record_failure(
-                            "Pip",
-                            "导入环境",
-                            &dir.to_string_lossy(),
-                            "导入环境失败",
-                            &err,
-                        );
-                        this.set_status(err, StatusTone::Error);
+                    Err(_) => {
+                        this.settle_to(msg, StatusTone::Error);
                         cx.notify();
                     }
                 }
@@ -392,7 +410,7 @@ impl PipPanel {
     }
 
     /// 移除当前选中的环境。
-    fn remove_selected(&mut self, cx: &mut Context<Self>) {
+    fn remove_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(idx) = self.selected_env else {
             return;
         };
@@ -403,15 +421,23 @@ impl PipPanel {
             return;
         }
         self.busy = true;
+        let task_id = self.tasks.update(cx, |tasks, cx| {
+            tasks.start("Pip", format!("移除环境 {}", env.name), "pip:remove-env", cx)
+        });
+        self.begin_activity(format!("正在移除环境 {}…", env.name));
         cx.notify();
 
         let service = self.env_service.clone();
         let env_path = env.python_path.clone();
-        cx.spawn(async move |this, cx| {
+        let tasks = self.tasks.clone();
+        cx.spawn_in(window, async move |this, cx| {
             let envs = cx
                 .background_executor()
                 .spawn(async move { service.remove_imported(&env.python_path) })
                 .await;
+            let msg = format!("已移除环境：{}", env.name);
+            crate::core::operation_log::record_success("Pip", "移除环境", &env_path, &msg);
+            finish_task(&tasks, task_id, true, msg.clone(), cx);
             let _ = this.update(cx, |this, cx| {
                 this.envs = envs;
                 this.selected_env = if idx < this.envs.len() {
@@ -423,11 +449,7 @@ impl PipPanel {
                 this.clear_package_selection();
                 this.refresh_table(cx);
                 this.busy = false;
-                let msg = format!("已移除环境：{}", env.name);
-                crate::core::operation_log::record_success(
-                    "Pip", "移除环境", &env_path, &msg,
-                );
-                this.set_status(msg, StatusTone::Info);
+                this.settle();
                 if this.selected_env.is_some() {
                     this.load_packages(cx);
                 } else {
@@ -566,43 +588,57 @@ impl PipPanel {
 
 
     /// 按安装规格在当前环境安装；子进程在后台执行，仅安装项进入忙碌态，UI 不阻塞整表。
-    fn install_spec(&mut self, env: PythonEnvironment, spec: String, cx: &mut Context<Self>) {
+    fn install_spec(
+        &mut self,
+        env: PythonEnvironment,
+        spec: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.installing.is_some() {
             return;
         }
         self.installing = Some(spec.clone());
-        self.set_status(format!("正在安装 {spec}…"), StatusTone::Working);
+        let task_id = self.tasks.update(cx, |tasks, cx| {
+            tasks.start("Pip", format!("安装 {spec}"), "pip:install", cx)
+        });
+        self.begin_activity(format!("正在安装 {spec}…"));
         cx.notify();
 
         let service = self.package_service.clone();
         let spec_label = spec.clone();
-        cx.spawn(async move |this, cx| {
+        let tasks = self.tasks.clone();
+        cx.spawn_in(window, async move |this, cx| {
             let output = cx
                 .background_executor()
                 .spawn(async move { service.install(&env.python_path, &spec, &env.manager) })
                 .await;
+            let success = output.success();
+            let (ok, msg, err_detail) = if success {
+                (true, format!("安装完成：{spec_label}"), String::new())
+            } else {
+                let detail = output.summary();
+                (false, format!("安装失败：{}", first_line(&detail)), detail)
+            };
+            if ok {
+                crate::core::operation_log::record_success("Pip", "安装", &spec_label, &msg);
+            } else {
+                crate::core::operation_log::record_failure(
+                    "Pip",
+                    "安装",
+                    &spec_label,
+                    &format!("安装失败：{}", first_line(&err_detail)),
+                    &err_detail,
+                );
+            }
+            finish_task(&tasks, task_id, ok, msg.clone(), cx);
             let _ = this.update(cx, |this, cx| {
                 this.installing = None;
-                if output.success() {
-                    let msg = format!("安装完成：{spec_label}");
-                    crate::core::operation_log::record_success(
-                        "Pip", "安装", &spec_label, &msg,
-                    );
-                    this.set_status(msg, StatusTone::Info);
+                if ok {
+                    this.settle();
                     this.load_packages(cx);
                 } else {
-                    let detail = output.summary();
-                    crate::core::operation_log::record_failure(
-                        "Pip",
-                        "安装",
-                        &spec_label,
-                        &format!("安装失败：{}", first_line(&detail)),
-                        &detail,
-                    );
-                    this.set_status(
-                        format!("安装失败：{}", first_line(&detail)),
-                        StatusTone::Error,
-                    );
+                    this.settle_to(msg, StatusTone::Error);
                     cx.notify();
                 }
             });
@@ -616,6 +652,7 @@ impl PipPanel {
         env_path: &str,
         manager: &str,
         pkg: &PackageRow,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let pkg_name = pkg.name.clone();
@@ -623,7 +660,10 @@ impl PipPanel {
             return;
         }
         self.upgrading = Some(pkg_name.clone());
-        self.set_status(format!("正在升级 {pkg_name}…"), StatusTone::Working);
+        let task_id = self.tasks.update(cx, |tasks, cx| {
+            tasks.start("Pip", format!("升级 {pkg_name}"), "pip:upgrade", cx)
+        });
+        self.begin_activity(format!("正在升级 {pkg_name}…"));
         cx.notify();
 
         let service = self.package_service.clone();
@@ -634,31 +674,45 @@ impl PipPanel {
         let read_manager = manager.clone();
         let read_pkg = pkg_label.clone();
         let read_service = service.clone();
-        cx.spawn(async move |this, cx| {
+        let tasks = self.tasks.clone();
+        cx.spawn_in(window, async move |this, cx| {
             let output = cx
                 .background_executor()
                 .spawn(async move { service.upgrade(&env_path, &pkg_label, &manager) })
                 .await;
+            if !output.success() {
+                let detail = output.summary();
+                let msg = format!("升级失败：{}", first_line(&detail));
+                crate::core::operation_log::record_failure(
+                    "Pip",
+                    "升级",
+                    &read_pkg,
+                    &format!("升级失败：{}", first_line(&detail)),
+                    &detail,
+                );
+                finish_task(&tasks, task_id, false, msg.clone(), cx);
+                let _ = this.update(cx, |this, cx| {
+                    this.upgrading = None;
+                    this.settle_to(msg, StatusTone::Error);
+                    cx.notify();
+                });
+                return;
+            }
+            // 升级成功，仅回读该行版本，不整表清空。
+            let rows = cx
+                .background_executor()
+                .spawn(async move { read_service.list_installed(&read_env_path, &read_manager) })
+                .await;
+            let msg = match &rows {
+                Ok(rows) if rows.iter().any(|r| same_path(&r.name, &read_pkg)) => {
+                    format!("升级完成：{read_pkg}")
+                }
+                _ => format!("升级完成：{read_pkg}（版本回读失败）"),
+            };
+            crate::core::operation_log::record_success("Pip", "升级", &read_pkg, &msg);
+            finish_task(&tasks, task_id, true, msg.clone(), cx);
             let _ = this.update(cx, |this, cx| {
                 this.upgrading = None;
-                if !output.success() {
-                    let detail = output.summary();
-                    crate::core::operation_log::record_failure(
-                        "Pip",
-                        "升级",
-                        &read_pkg,
-                        &format!("升级失败：{}", first_line(&detail)),
-                        &detail,
-                    );
-                    this.set_status(
-                        format!("升级失败：{}", first_line(&detail)),
-                        StatusTone::Error,
-                    );
-                    cx.notify();
-                    return;
-                }
-                // 仅更新该行：拉取该环境已装版本，命中同名包则替换版本，不整表清空。
-                let rows = read_service.list_installed(&read_env_path, &read_manager);
                 if let Ok(rows) = rows {
                     if let Some(row) = rows.iter().find(|r| same_path(&r.name, &read_pkg)) {
                         if let Some(local) = this
@@ -671,15 +725,8 @@ impl PipPanel {
                             local.location = row.location.clone();
                         }
                     }
-                    let msg = format!("升级完成：{read_pkg}");
-                    crate::core::operation_log::record_success("Pip", "升级", &read_pkg, &msg);
-                    this.set_status(msg, StatusTone::Info);
-                } else {
-                    this.set_status(
-                        format!("升级完成：{read_pkg}（版本回读失败）"),
-                        StatusTone::Info,
-                    );
                 }
+                this.settle();
                 cx.notify();
             });
         })
@@ -709,42 +756,53 @@ impl PipPanel {
         &mut self,
         env: PythonEnvironment,
         pkg_name: String,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.installing.is_some() {
             return;
         }
         self.installing = Some(pkg_name.clone());
-        self.set_status(format!("正在卸载 {pkg_name}…"), StatusTone::Working);
+        let task_id = self.tasks.update(cx, |tasks, cx| {
+            tasks.start("Pip", format!("卸载 {pkg_name}"), "pip:uninstall", cx)
+        });
+        self.begin_activity(format!("正在卸载 {pkg_name}…"));
         cx.notify();
 
         let service = self.package_service.clone();
         let pkg_label = pkg_name.clone();
-        cx.spawn(async move |this, cx| {
+        let tasks = self.tasks.clone();
+        cx.spawn_in(window, async move |this, cx| {
             let output = cx
                 .background_executor()
                 .spawn(async move { service.uninstall(&env.python_path, &pkg_name, &env.manager) })
                 .await;
+            let success = output.success();
+            let (ok, msg, err_detail) = if success {
+                (true, format!("已卸载：{pkg_label}"), String::new())
+            } else {
+                let detail = output.summary();
+                (false, format!("卸载失败：{}", first_line(&detail)), detail)
+            };
+            if ok {
+                crate::core::operation_log::record_success("Pip", "卸载", &pkg_label, &msg);
+            } else {
+                crate::core::operation_log::record_failure(
+                    "Pip",
+                    "卸载",
+                    &pkg_label,
+                    &format!("卸载失败：{}", first_line(&err_detail)),
+                    &err_detail,
+                );
+            }
+            finish_task(&tasks, task_id, ok, msg.clone(), cx);
             let _ = this.update(cx, |this, cx| {
                 this.installing = None;
-                if output.success() {
-                    let msg = format!("已卸载：{pkg_label}");
-                    crate::core::operation_log::record_success("Pip", "卸载", &pkg_label, &msg);
-                    this.set_status(msg, StatusTone::Info);
+                if ok {
+                    this.settle();
                     this.load_packages(cx);
                 } else {
-                    let detail = output.summary();
-                    crate::core::operation_log::record_failure(
-                        "Pip",
-                        "卸载",
-                        &pkg_label,
-                        &format!("卸载失败：{}", first_line(&detail)),
-                        &detail,
-                    );
-                    this.set_status(
-                        format!("卸载失败：{}", first_line(&detail)),
-                        StatusTone::Error,
-                    );
+                    this.settle_to(msg, StatusTone::Error);
                     cx.notify();
                 }
             });

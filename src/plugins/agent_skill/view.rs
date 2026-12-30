@@ -13,6 +13,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, Window, px};
 
 use crate::components::design::StatusTone;
+use crate::components::ModuleStatus;
 use crate::core::task_center::TaskCenter;
 use crate::core::{operation_log, paths};
 use crate::plugins::agent_skill::models::InstalledSkill;
@@ -26,8 +27,7 @@ pub struct AgentSkillPanel {
     table_state: Entity<TableState<InstalledTableDelegate>>,
     pending: Option<String>,
     error: Option<String>,
-    status: String,
-    status_tone: StatusTone,
+    status: ModuleStatus,
 }
 
 impl AgentSkillPanel {
@@ -56,20 +56,38 @@ impl AgentSkillPanel {
         });
 
         let installed_count = installed.len();
+        let mut status = ModuleStatus::idle();
+        status.summarize(
+            format!("就绪 · 已安装 {installed_count} 个 Skill"),
+            StatusTone::Info,
+        );
         Self {
             tasks,
             installed,
             table_state,
             pending: None,
             error: None,
-            status: format!("就绪 · 已安装 {installed_count} 个 Skill"),
-            status_tone: StatusTone::Info,
+            status,
         }
     }
 
     pub(super) fn set_status(&mut self, text: impl Into<String>, tone: StatusTone) {
-        self.status = text.into();
-        self.status_tone = tone;
+        self.status.summarize(text, tone);
+    }
+
+    /// 开始一个进行中的活动（如安装/卸载）；底栏进入忙碌态。
+    pub(super) fn begin_activity(&mut self, text: impl Into<String>) {
+        self.status.begin(text);
+    }
+
+    /// 结束活动并回写稳定摘要（任务终态的一步收尾）。
+    pub(super) fn settle_to(&mut self, text: impl Into<String>, tone: StatusTone) {
+        self.status.settle_to(text, tone);
+    }
+
+    /// 结束活动，回到稳定摘要（任务成功时，结果由 Notification 表达）。
+    pub(super) fn settle(&mut self) {
+        self.status.settle();
     }
 
     /// 表格读取的已安装行。
@@ -88,9 +106,9 @@ impl AgentSkillPanel {
 
     pub(crate) fn status_snapshot(&self) -> (String, StatusTone, bool) {
         (
-            self.status.clone(),
-            self.status_tone,
-            self.pending.is_some(),
+            self.status.text().to_string(),
+            self.status.tone(),
+            self.status.busy() || self.pending.is_some(),
         )
     }
 
@@ -135,7 +153,7 @@ impl AgentSkillPanel {
         if self.pending.is_some() {
             return;
         }
-        self.set_status("正在重新扫描全局 .agents/skills ...", StatusTone::Working);
+        self.begin_activity("正在重新扫描全局 .agents/skills ...");
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -148,11 +166,11 @@ impl AgentSkillPanel {
                         let count = list.len();
                         this.installed = list;
                         this.error = None;
-                        this.set_status(format!("已扫描到 {count} 个已安装 Skill"), StatusTone::Info);
+                        this.settle_to(format!("已扫描到 {count} 个已安装 Skill"), StatusTone::Info);
                     }
                     Err(err) => {
                         this.error = Some(err.clone());
-                        this.set_status(format!("扫描失败：{err}"), StatusTone::Error);
+                        this.settle_to(format!("扫描失败：{err}"), StatusTone::Error);
                     }
                 }
                 this.refresh_table(cx);
@@ -207,7 +225,7 @@ impl AgentSkillPanel {
         let task_id = self.tasks.update(cx, |tasks, cx| {
             tasks.start("Agent Skill", format!("卸载 {folder}"), key, cx)
         });
-        self.set_status(format!("正在卸载 {folder} ..."), StatusTone::Working);
+        self.begin_activity(format!("正在卸载 {folder} ..."));
         cx.notify();
 
         let task_folder = folder.clone();
@@ -258,14 +276,12 @@ impl AgentSkillPanel {
             });
             let _ = this.update(cx, |this, cx| {
                 this.pending = None;
-                this.set_status(
-                    outcome,
-                    if ok {
-                        StatusTone::Success
-                    } else {
-                        StatusTone::Error
-                    },
-                );
+                // 结果由 Notification 弹出；底栏只在失败时把错误固化为摘要，成功回到稳定态。
+                if ok {
+                    this.status.settle();
+                } else {
+                    this.settle_to(outcome, StatusTone::Error);
+                }
                 this.reload_installed(cx);
                 cx.notify();
             });

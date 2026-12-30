@@ -19,9 +19,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Window, div, px};
 
 use crate::components::design::{SPACE_2, SPACE_3, StatusTone};
+use crate::components::ModuleStatus;
 use crate::components::typography::{caption, label, muted};
 use crate::components::view_switch::ListViewMode;
 use crate::components::icons;
+use crate::core::task_center::{TaskCenter, finish_task};
 use crate::plugins::java::maven::feed;
 use crate::plugins::java::maven::models::{
     MavenInstall, MavenRelease, MirrorPreset, compare_versions, is_same_version, is_sha512_hex,
@@ -33,6 +35,7 @@ use crate::plugins::java::maven::table::{MavenTableDelegate, MavenVersionRow};
 /// Maven 操作台视图。
 pub struct MavenPanel {
     service: MavenService,
+    tasks: Entity<TaskCenter>,
     pub(super) installs: Vec<MavenInstall>,
     pub(super) releases: Vec<MavenRelease>,
     /// 系列筛选：`None` = 全部 3.x / 4.x。
@@ -51,8 +54,7 @@ pub struct MavenPanel {
     /// 本地 zip 的可选 SHA-512 输入框。
     sha_input: Entity<InputState>,
     picked_zip: Option<PathBuf>,
-    status: String,
-    status_tone: StatusTone,
+    status: ModuleStatus,
     /// `settings.xml` 编辑弹窗状态。
     settings_text: Entity<TextareaState>,
     settings_repo: Entity<InputState>,
@@ -61,7 +63,11 @@ pub struct MavenPanel {
 }
 
 impl MavenPanel {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        tasks: Entity<TaskCenter>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let service = MavenService::default();
         let installs = service.list_installs();
         let sha_input = cx
@@ -82,6 +88,7 @@ impl MavenPanel {
 
         Self {
             service,
+            tasks,
             installs,
             releases: Vec::new(),
             selected_family: None,
@@ -94,8 +101,14 @@ impl MavenPanel {
             pending: None,
             sha_input,
             picked_zip: None,
-            status: "就绪 · 国内镜像优先下载，官方 .sha512 校验，归档安装无需管理员权限".into(),
-            status_tone: StatusTone::Info,
+            status: {
+                let mut s = ModuleStatus::idle();
+                s.summarize(
+                    "就绪 · 国内镜像优先下载，官方 .sha512 校验，归档安装无需管理员权限",
+                    StatusTone::Info,
+                );
+                s
+            },
             settings_text,
             settings_repo,
             settings_mirror: MirrorPreset::default(),
@@ -266,15 +279,26 @@ impl MavenPanel {
     }
 
     fn set_status(&mut self, text: impl Into<String>, tone: StatusTone) {
-        self.status = text.into();
-        self.status_tone = tone;
+        self.status.summarize(text, tone);
+    }
+
+    fn begin_activity(&mut self, text: impl Into<String>) {
+        self.status.begin(text);
+    }
+
+    fn settle(&mut self) {
+        self.status.settle();
+    }
+
+    fn settle_to(&mut self, text: impl Into<String>, tone: StatusTone) {
+        self.status.settle_to(text, tone);
     }
 
     pub(crate) fn status_snapshot(&self) -> (String, StatusTone, bool) {
         (
-            self.status.clone(),
-            self.status_tone,
-            self.pending.is_some() || self.catalog_loading,
+            self.status.text().to_string(),
+            self.status.tone(),
+            self.status.busy() || self.pending.is_some() || self.catalog_loading,
         )
     }
 
@@ -338,24 +362,38 @@ impl MavenPanel {
         }
     }
 
-    pub(super) fn install_release(&mut self, release: MavenRelease, cx: &mut Context<Self>) {
+    pub(super) fn install_release(
+        &mut self,
+        release: MavenRelease,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.pending.is_some() {
             return;
         }
         let key = release.id.clone();
-        self.pending = Some(key);
+        self.pending = Some(key.clone());
+        let task_id = self.tasks.update(cx, |tasks, cx| {
+            tasks.start(
+                "Maven",
+                format!("安装 {}", release.display_name()),
+                format!("maven:{key}"),
+                cx,
+            )
+        });
         let initial = if release.url.is_empty() {
             format!("正在读取本地归档并校验… {}", release.display_name())
         } else {
             format!("正在下载归档（国内镜像优先）… {}", release.display_name())
         };
-        self.set_status(initial, StatusTone::Working);
+        self.begin_activity(initial);
         cx.notify();
 
+        let tasks = self.tasks.clone();
         let service1 = self.service.clone();
         let service2 = self.service.clone();
         let release2 = release.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let prepared = match cx
                 .background_executor()
                 .spawn(async move { service1.prepare_archive(&release) })
@@ -366,9 +404,10 @@ impl MavenPanel {
                     crate::core::operation_log::record_failure(
                         "Maven", "安装", &release2.display_name(), "安装失败", &err,
                     );
+                    finish_task(&tasks, task_id, false, format!("安装失败：{err}"), cx);
                     let _ = this.update(cx, |this, cx| {
                         this.pending = None;
-                        this.set_status(format!("安装失败：{err}"), StatusTone::Error);
+                        this.settle_to(format!("安装失败：{err}"), StatusTone::Error);
                         cx.notify();
                     });
                     return;
@@ -381,10 +420,7 @@ impl MavenPanel {
                 } else {
                     feed::source_label(prepared.source_url())
                 };
-                this.set_status(
-                    format!("已从 {source} 下载，正在校验并解压安装 Maven…"),
-                    StatusTone::Working,
-                );
+                this.begin_activity(format!("已从 {source} 下载，正在校验并解压安装 Maven…"));
                 cx.notify();
             });
             let release_label = release2.display_name();
@@ -392,27 +428,34 @@ impl MavenPanel {
                 .background_executor()
                 .spawn(async move { service2.install_from_archive(&release2, prepared) })
                 .await;
+            let (ok, msg) = match &result {
+                Ok(install) => (
+                    true,
+                    format!(
+                        "安装完成：{}（来源 {}）→ {}",
+                        install.display_name(),
+                        install.source_label(),
+                        install.maven_home
+                    ),
+                ),
+                Err(err) => (false, format!("安装失败：{err}")),
+            };
+            finish_task(&tasks, task_id, ok, msg.clone(), cx);
             let _ = this.update(cx, |this, cx| {
                 this.pending = None;
                 match result {
                     Ok(install) => {
-                        let msg = format!(
-                            "安装完成：{}（来源 {}）→ {}",
-                            install.display_name(),
-                            install.source_label(),
-                            install.maven_home
-                        );
                         crate::core::operation_log::record_success(
                             "Maven", "安装", &install.display_name(), &msg,
                         );
                         this.refresh_installs(cx);
-                        this.set_status(msg, StatusTone::Success);
+                        this.settle();
                     }
                     Err(err) => {
                         crate::core::operation_log::record_failure(
                             "Maven", "安装", &release_label, "安装失败", &err,
                         );
-                        this.set_status(format!("安装失败：{err}"), StatusTone::Error);
+                        this.settle_to(format!("安装失败：{err}"), StatusTone::Error);
                     }
                 }
                 cx.notify();
@@ -421,7 +464,7 @@ impl MavenPanel {
         .detach();
     }
 
-    fn install_local_zip(&mut self, cx: &mut Context<Self>) {
+    fn install_local_zip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
@@ -466,10 +509,10 @@ impl MavenPanel {
             url: String::new(),
             local_path: Some(path),
         };
-        self.install_release(release, cx);
+        self.install_release(release, window, cx);
     }
 
-    fn import_local(&mut self, cx: &mut Context<Self>) {
+    fn import_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
@@ -480,26 +523,35 @@ impl MavenPanel {
             return;
         };
         self.pending = Some("__import__".to_string());
-        self.set_status("正在识别本机 Maven…", StatusTone::Working);
+        let task_id = self.tasks.update(cx, |tasks, cx| {
+            tasks.start("Maven", "导入本机 Maven", "maven:import", cx)
+        });
+        self.begin_activity("正在识别本机 Maven…");
         cx.notify();
 
+        let tasks = self.tasks.clone();
         let service = self.service.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { service.import_local(&dir) })
                 .await;
+            let (ok, msg) = match &result {
+                Ok(install) => (
+                    true,
+                    format!("已导入 {} → {}", install.display_name(), install.maven_home),
+                ),
+                Err(err) => (false, format!("导入失败：{err}")),
+            };
+            finish_task(&tasks, task_id, ok, msg.clone(), cx);
             let _ = this.update(cx, |this, cx| {
                 this.pending = None;
                 match result {
-                    Ok(install) => {
+                    Ok(_) => {
                         this.refresh_installs(cx);
-                        this.set_status(
-                            format!("已导入 {} → {}", install.display_name(), install.maven_home),
-                            StatusTone::Success,
-                        );
+                        this.settle();
                     }
-                    Err(err) => this.set_status(format!("导入失败：{err}"), StatusTone::Error),
+                    Err(err) => this.settle_to(format!("导入失败：{err}"), StatusTone::Error),
                 }
                 cx.notify();
             });
@@ -534,21 +586,30 @@ impl MavenPanel {
         cx.notify();
     }
 
-    pub(super) fn uninstall(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn uninstall(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
         self.pending = Some(id.to_string());
-        self.set_status("正在卸载 Maven…", StatusTone::Working);
+        let task_id = self.tasks.update(cx, |tasks, cx| {
+            tasks.start("Maven", format!("卸载 {id}"), format!("maven:{id}"), cx)
+        });
+        self.begin_activity("正在卸载 Maven…");
         cx.notify();
+        let tasks = self.tasks.clone();
         let service = self.service.clone();
         let id = id.to_string();
         let id_label = id.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { service.uninstall(&id) })
                 .await;
+            let (ok, msg) = match &result {
+                Ok(()) => (true, "Maven 已卸载".to_string()),
+                Err(err) => (false, format!("卸载失败：{err}")),
+            };
+            finish_task(&tasks, task_id, ok, msg.clone(), cx);
             let _ = this.update(cx, |this, cx| {
                 this.pending = None;
                 match result {
@@ -557,13 +618,13 @@ impl MavenPanel {
                             "Maven", "卸载", &id_label, "Maven 已卸载",
                         );
                         this.refresh_installs(cx);
-                        this.set_status("Maven 已卸载", StatusTone::Success);
+                        this.settle();
                     }
                     Err(err) => {
                         crate::core::operation_log::record_failure(
                             "Maven", "卸载", &id_label, "卸载失败", &err,
                         );
-                        this.set_status(format!("卸载失败：{err}"), StatusTone::Error);
+                        this.settle_to(format!("卸载失败：{err}"), StatusTone::Error);
                     }
                 }
                 cx.notify();
@@ -667,7 +728,7 @@ impl MavenPanel {
                                         .on_click(move |_event, window, cx| {
                                             if let Some(panel) = weak_install.upgrade() {
                                                 panel.update(cx, |panel, cx| {
-                                                    panel.install_local_zip(cx)
+                                                    panel.install_local_zip(window, cx)
                                                 });
                                             }
                                             window.close_dialog(cx);

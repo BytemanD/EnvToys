@@ -207,12 +207,13 @@ impl MysqlTableDelegate {
                             if status == ServiceStatus::NotInstalled {
                                 menu = menu.item(
                                     PopupMenuItem::new(format!("安装：{title}")).on_click(
-                                        move |_event, _window, cx| {
+                                        move |_event, window, cx| {
                                             if let Some(panel) = weak_start.upgrade() {
                                                 let _ = panel.update(cx, |panel, cx| {
                                                     panel.run_action_by_id(
                                                         &sid_start,
                                                         InstanceAction::Install,
+                                                        window,
                                                         cx,
                                                     );
                                                 });
@@ -229,12 +230,13 @@ impl MysqlTableDelegate {
                                 menu = menu.item(
                                     PopupMenuItem::new(format!("关闭：{title}"))
                                         .disabled(stop_disabled(row_busy, status))
-                                        .on_click(move |_event, _window, cx| {
+                                        .on_click(move |_event, window, cx| {
                                             if let Some(panel) = weak_stop.upgrade() {
                                                 let _ = panel.update(cx, |panel, cx| {
                                                     panel.run_action_by_id(
                                                         &sid_stop,
                                                         InstanceAction::Stop,
+                                                        window,
                                                         cx,
                                                     );
                                                 });
@@ -245,12 +247,13 @@ impl MysqlTableDelegate {
                                 menu = menu.item(
                                     PopupMenuItem::new(format!("启动：{title}"))
                                         .disabled(start_disabled(row_busy, status))
-                                        .on_click(move |_event, _window, cx| {
+                                        .on_click(move |_event, window, cx| {
                                             if let Some(panel) = weak_start.upgrade() {
                                                 let _ = panel.update(cx, |panel, cx| {
                                                     panel.run_action_by_id(
                                                         &sid_start,
                                                         InstanceAction::Start,
+                                                        window,
                                                         cx,
                                                     );
                                                 });
@@ -262,12 +265,13 @@ impl MysqlTableDelegate {
                                 menu = menu.item(
                                     PopupMenuItem::new(format!("卸载：{title}"))
                                         .disabled(row_action_disabled(row_busy, status))
-                                        .on_click(move |_event, _window, cx| {
+                                        .on_click(move |_event, window, cx| {
                                             if let Some(panel) = weak_uninstall.upgrade() {
                                                 let _ = panel.update(cx, |panel, cx| {
                                                     panel.run_action_by_id(
                                                         &sid_uninstall,
                                                         InstanceAction::Uninstall,
+                                                        window,
                                                         cx,
                                                     );
                                                 });
@@ -316,10 +320,10 @@ fn main_action_button(
             .xsmall()
             .label("安装")
             .disabled(row_action_disabled(row_busy, status))
-            .on_click(move |_event, _window, cx| {
+            .on_click(move |_event, window, cx| {
                 if let Some(panel) = weak.upgrade() {
                     let _ = panel.update(cx, |panel, cx| {
-                        panel.run_action_by_id(&sid, InstanceAction::Install, cx);
+                        panel.run_action_by_id(&sid, InstanceAction::Install, window, cx);
                     });
                 }
             })
@@ -329,10 +333,10 @@ fn main_action_button(
             .xsmall()
             .label("关闭")
             .disabled(stop_disabled(row_busy, status))
-            .on_click(move |_event, _window, cx| {
+            .on_click(move |_event, window, cx| {
                 if let Some(panel) = weak.upgrade() {
                     let _ = panel.update(cx, |panel, cx| {
-                        panel.run_action_by_id(&sid, InstanceAction::Stop, cx);
+                        panel.run_action_by_id(&sid, InstanceAction::Stop, window, cx);
                     });
                 }
             })
@@ -342,10 +346,10 @@ fn main_action_button(
             .xsmall()
             .label("启动")
             .disabled(start_disabled(row_busy, status))
-            .on_click(move |_event, _window, cx| {
+            .on_click(move |_event, window, cx| {
                 if let Some(panel) = weak.upgrade() {
                     let _ = panel.update(cx, |panel, cx| {
-                        panel.run_action_by_id(&sid, InstanceAction::Start, cx);
+                        panel.run_action_by_id(&sid, InstanceAction::Start, window, cx);
                     });
                 }
             })
@@ -386,10 +390,10 @@ fn more_menu(
                 menu = menu.item(
                     PopupMenuItem::new("卸载")
                         .disabled(row_action_disabled(row_busy, status))
-                        .on_click(move |_event, _window, cx| {
+                        .on_click(move |_event, window, cx| {
                             if let Some(panel) = weak_uninstall.upgrade() {
                                 let _ = panel.update(cx, |panel, cx| {
-                                    panel.run_action_by_id(&sid_uninstall, InstanceAction::Uninstall, cx);
+                                    panel.run_action_by_id(&sid_uninstall, InstanceAction::Uninstall, window, cx);
                                 });
                             }
                         }),

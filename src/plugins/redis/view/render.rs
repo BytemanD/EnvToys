@@ -92,14 +92,30 @@ impl RedisPanel {
         let content: AnyElement = if self.busy && self.instances.is_empty() {
             div().py(px(SPACE_3)).child(ListSkeleton::new(4)).into_any_element()
         } else if rows.is_empty() {
-            EmptyState::new(if self.instances.is_empty() {
+            let empty = EmptyState::new(if self.instances.is_empty() {
                 "尚未部署 Redis 实例"
             } else {
                 "没有匹配的实例"
             })
-            .description("点击工具栏「部署 Redis」，选择来源、版本与端口。")
-            .compact()
-            .into_any_element()
+            .description(if self.instances.is_empty() {
+                "选择来源与版本，一键部署到本机并注册为服务。"
+            } else {
+                "调整上方过滤词后重试。"
+            });
+            let empty = if self.instances.is_empty() {
+                empty.action(
+                    Button::new("redis-empty-deploy")
+                        .primary()
+                        .icon(icons::icon_plus())
+                        .label("部署实例")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_deploy_dialog(window, cx)
+                        })),
+                )
+            } else {
+                empty
+            };
+            empty.compact().into_any_element()
         } else {
             div()
                 .flex_1()

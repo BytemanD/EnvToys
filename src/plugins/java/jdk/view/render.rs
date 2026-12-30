@@ -83,7 +83,7 @@ impl JdkPanel {
                     .label(if importing { "识别中" } else { "引用本机 JDK" })
                     .disabled(busy)
                     .when(importing, |button| button.child(Spinner::new().xsmall()))
-                    .on_click(cx.listener(|this, _, _, cx| this.import_local(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.import_local(window, cx))),
             );
         if show_installed {
             trailing = trailing.child(
@@ -175,18 +175,36 @@ impl JdkPanel {
     }
 
     /// 无数据时按当前视图给出对应空态。
-    fn render_empty(&self, mode: ListViewMode, _cx: &mut Context<Self>) -> AnyElement {
+    fn render_empty(&self, mode: ListViewMode, cx: &mut Context<Self>) -> AnyElement {
         match mode {
             ListViewMode::Installed => EmptyState::new("尚未安装 JDK")
-                .description("右上角可离线安装或引用本机 JDK；切到「在线」下载 Temurin。")
+                .description("下载官方 Temurin 归档，或引用本机已有的 JDK。")
+                .action(
+                    Button::new("jdk-empty-online")
+                        .primary()
+                        .icon(icons::icon_plus())
+                        .label("浏览在线版本")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_view_mode(ListViewMode::Online, cx)
+                        })),
+                )
                 .compact()
                 .into_any_element(),
             ListViewMode::Online => EmptyState::new("暂无可安装版本")
-                .description("点击刷新按钮重试，也可以从本地 zip 安装。")
+                .description("刷新目录重试，或从本地 zip 安装。")
                 .compact()
                 .into_any_element(),
             ListViewMode::All => EmptyState::new("没有可显示的 JDK")
-                .description("安装本机 JDK，或切到「在线」浏览可下载版本。")
+                .description("下载在线版本，或引用本机 JDK。")
+                .action(
+                    Button::new("jdk-empty-online-all")
+                        .primary()
+                        .icon(icons::icon_plus())
+                        .label("浏览在线版本")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_view_mode(ListViewMode::Online, cx)
+                        })),
+                )
                 .compact()
                 .into_any_element(),
         }

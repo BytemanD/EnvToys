@@ -84,8 +84,10 @@ pub struct Workbench {
 
 impl Workbench {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // 任务中心须早于任何接入它的模块创建；Pip 为默认模块且 Ctrl+K 直接聚焦其搜索框。
+        let tasks = cx.new(TaskCenter::new);
         // Pip 为默认模块且 Ctrl+K 直接聚焦其搜索框，保持启动时创建；其余按需懒加载。
-        let pip = cx.new(|cx| PipPanel::new(window, cx));
+        let pip = cx.new(|cx| PipPanel::new(tasks.clone(), window, cx));
         let prefs = cx.new(|cx| PreferencesPanel::new(window, cx));
         let workbench_weak = cx.entity().downgrade();
         let settings =
@@ -96,7 +98,6 @@ impl Workbench {
         // 当前模块的状态变化只需要重绘工作台底部，不再在各面板里单独渲染状态栏。
         cx.observe(&pip, |_, _, cx| cx.notify()).detach();
         cx.observe(&history, |_, _, cx| cx.notify()).detach();
-        let tasks = cx.new(TaskCenter::new);
         let running_tasks = cx.new(|cx| TasksView::new(tasks.clone(), true, cx));
         // 任务开始/结束都要让状态栏重绘，所以工作台订阅任务中心的变化。
         cx.observe(&tasks, |_, _, cx| cx.notify()).detach();
@@ -160,7 +161,8 @@ impl Workbench {
     fn select_java_tab(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.select_plugin("jdk", cx);
         if self.java.is_none() {
-            let panel = cx.new(|cx| JavaPanel::new(window, cx));
+            let tasks = self.tasks.clone();
+            let panel = cx.new(|cx| JavaPanel::new(tasks, window, cx));
             cx.observe(&panel, |_, _, cx| cx.notify()).detach();
             self.java = Some(panel);
         }
@@ -586,7 +588,8 @@ impl Workbench {
             "pip" => self.pip.clone().into_any_element(),
             "nacos" => {
                 if self.nacos.is_none() {
-                    let panel = cx.new(|cx| NacosPanel::new(window, cx));
+                    let tasks = self.tasks.clone();
+                    let panel = cx.new(move |cx| NacosPanel::new(tasks, window, cx));
                     cx.observe(&panel, |_, _, cx| cx.notify()).detach();
                     self.nacos = Some(panel);
                 }
@@ -594,7 +597,8 @@ impl Workbench {
             }
             "jdk" => {
                 if self.java.is_none() {
-                    let panel = cx.new(|cx| JavaPanel::new(window, cx));
+                    let tasks = self.tasks.clone();
+                    let panel = cx.new(move |cx| JavaPanel::new(tasks, window, cx));
                     cx.observe(&panel, |_, _, cx| cx.notify()).detach();
                     self.java = Some(panel);
                 }
@@ -602,7 +606,8 @@ impl Workbench {
             }
             "mysql" => {
                 if self.mysql.is_none() {
-                    let panel = cx.new(|cx| MysqlPanel::new(window, cx));
+                    let tasks = self.tasks.clone();
+                    let panel = cx.new(move |cx| MysqlPanel::new(tasks, window, cx));
                     cx.observe(&panel, |_, _, cx| cx.notify()).detach();
                     self.mysql = Some(panel);
                 }

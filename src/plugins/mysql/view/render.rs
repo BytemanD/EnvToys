@@ -100,7 +100,7 @@ impl MysqlPanel {
                     })
                     .disabled(busy || self.picked_zip.is_none())
                     .when(deploying, |b| b.child(Spinner::new().xsmall()))
-                    .on_click(cx.listener(|this, _, _, cx| this.deploy(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.deploy(window, cx))),
             )
             .child(
                 Button::new("mysql-refresh")
@@ -167,7 +167,7 @@ impl MysqlPanel {
                 .child(ListSkeleton::new(5))
                 .into_any_element()
         } else if rows.is_empty() {
-            self.render_empty(mode)
+            self.render_empty(mode, cx)
         } else {
             div()
                 .flex_1()
@@ -231,18 +231,27 @@ impl MysqlPanel {
             .into_any_element()
     }
 
-    fn render_empty(&self, mode: ListViewMode) -> AnyElement {
+    fn render_empty(&self, mode: ListViewMode, cx: &mut Context<Self>) -> AnyElement {
         match mode {
             ListViewMode::Installed => EmptyState::new("尚未部署 MySQL 实例")
-                .description("可从本地 zip 部署，或切换到“在线”加载官方归档版本。")
+                .description("下载官方归档并一键部署，也可从本地 zip 部署。")
+                .action(
+                    Button::new("mysql-empty-online")
+                        .primary()
+                        .icon(icons::icon_plus())
+                        .label("浏览在线版本")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_view_mode(ListViewMode::Online, cx)
+                        })),
+                )
                 .compact()
                 .into_any_element(),
             ListViewMode::Online => EmptyState::new("没有可显示的在线版本")
-                .description("尝试刷新目录，或调整系列/版本号过滤。")
+                .description("刷新目录，或调整系列与版本号过滤。")
                 .compact()
                 .into_any_element(),
             ListViewMode::All => EmptyState::new("没有可显示的 MySQL 版本")
-                .description("刷新在线目录或部署一个本地 MySQL 实例。")
+                .description("刷新在线目录，或从本地 zip 部署实例。")
                 .compact()
                 .into_any_element(),
         }

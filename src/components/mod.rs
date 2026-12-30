@@ -12,6 +12,7 @@ pub mod theme_toggle;
 pub mod typography;
 pub mod view_switch;
 pub mod settings_fields;
+pub mod module_status;
 
 pub use design::{EmptyState, ListSkeleton, StatusBadge};
 pub use panel::Panel;
@@ -19,6 +20,7 @@ pub use view_switch::{ListViewMode, list_view_switch};
 pub use section_card::SectionCard;
 pub use statistic::StatisticCard;
 pub use theme_toggle::theme_toggle;
+pub use module_status::ModuleStatus;
 pub use typography::{
     TextRole, Typography, body, caption, h1, h2, h3, h4, label, muted, section_title, subtitle,
     text, title,

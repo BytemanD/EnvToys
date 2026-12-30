@@ -19,9 +19,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Window, div, px};
 
 use crate::components::design::{SPACE_2, SPACE_3, StatusTone};
+use crate::components::ModuleStatus;
 use crate::components::typography::{caption, muted};
 use crate::components::view_switch::ListViewMode;
 use crate::components::icons;
+use crate::core::task_center::{TaskCenter, finish_task};
 use crate::plugins::java::jdk::feed;
 use crate::plugins::java::jdk::models::{
     JdkInstall, JdkRelease, compare_versions, is_same_version, parse_major,
@@ -32,6 +34,7 @@ use crate::plugins::java::jdk::table::{JdkTableDelegate, JdkVersionRow};
 /// JDK 操作台视图。
 pub struct JdkPanel {
     service: JdkService,
+    tasks: Entity<TaskCenter>,
     installs: Vec<JdkInstall>,
     /// 三态列表视图：默认仅显示已安装，在线目录按需懒加载。
     view_mode: ListViewMode,
@@ -49,12 +52,15 @@ pub struct JdkPanel {
     /// 本地 zip 的可选 SHA-256 输入框。
     sha_input: Entity<InputState>,
     picked_zip: Option<PathBuf>,
-    status: String,
-    status_tone: StatusTone,
+    status: ModuleStatus,
 }
 
 impl JdkPanel {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        tasks: Entity<TaskCenter>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let service = JdkService::default();
         let installs = service.list_installs();
         let sha_input = cx
@@ -67,6 +73,7 @@ impl JdkPanel {
 
         let this = Self {
             service,
+            tasks,
             installs,
             view_mode: ListViewMode::default(),
             table_state,
@@ -78,22 +85,36 @@ impl JdkPanel {
             pending: None,
             sha_input,
             picked_zip: None,
-            status: "就绪 · 归档安装无需管理员权限，不写注册表".into(),
-            status_tone: StatusTone::Info,
+            status: {
+                let mut s = ModuleStatus::idle();
+                s.summarize("就绪 · 归档安装无需管理员权限，不写注册表", StatusTone::Info);
+                s
+            },
         };
         this
     }
 
     fn set_status(&mut self, text: impl Into<String>, tone: StatusTone) {
-        self.status = text.into();
-        self.status_tone = tone;
+        self.status.summarize(text, tone);
+    }
+
+    fn begin_activity(&mut self, text: impl Into<String>) {
+        self.status.begin(text);
+    }
+
+    fn settle(&mut self) {
+        self.status.settle();
+    }
+
+    fn settle_to(&mut self, text: impl Into<String>, tone: StatusTone) {
+        self.status.settle_to(text, tone);
     }
 
     pub(crate) fn status_snapshot(&self) -> (String, StatusTone, bool) {
         (
-            self.status.clone(),
-            self.status_tone,
-            self.pending.is_some() || self.catalog_loading,
+            self.status.text().to_string(),
+            self.status.tone(),
+            self.status.busy() || self.pending.is_some() || self.catalog_loading,
         )
     }
 
@@ -311,25 +332,39 @@ impl JdkPanel {
         }
     }
 
-    pub(crate) fn install_release(&mut self, release: JdkRelease, cx: &mut Context<Self>) {
+    pub(crate) fn install_release(
+        &mut self,
+        release: JdkRelease,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.pending.is_some() {
             return;
         }
         let key = release.id.clone();
         self.pending = Some(key.clone());
+        let task_id = self.tasks.update(cx, |tasks, cx| {
+            tasks.start(
+                "JDK",
+                format!("安装 {}", release.display_name()),
+                format!("jdk:{key}"),
+                cx,
+            )
+        });
         let is_local = release.url.is_empty();
         let initial = if is_local {
             format!("正在读取本地归档并校验… {}", release.display_name())
         } else {
             format!("正在下载归档（镜像加速）… {}", release.display_name())
         };
-        self.set_status(initial, StatusTone::Working);
+        self.begin_activity(initial);
         cx.notify();
 
+        let tasks = self.tasks.clone();
         let service1 = self.service.clone();
         let service2 = self.service.clone();
         let release2 = release.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             // 第一阶段：下载 / 读取并校验归档。
             let prepared = match cx
                 .background_executor()
@@ -341,9 +376,10 @@ impl JdkPanel {
                     crate::core::operation_log::record_failure(
                         "JDK", "安装", &release2.display_name(), "安装失败", &err,
                     );
+                    finish_task(&tasks, task_id, false, format!("安装失败：{err}"), cx);
                     let _ = this.update(cx, |this, cx| {
                         this.pending = None;
-                        this.set_status(format!("安装失败：{err}"), StatusTone::Error);
+                        this.settle_to(format!("安装失败：{err}"), StatusTone::Error);
                         cx.notify();
                     });
                     return;
@@ -352,7 +388,7 @@ impl JdkPanel {
 
             // 第二阶段：校验通过后解压、探测版本并落盘。
             let _ = this.update(cx, |this, cx| {
-                this.set_status("正在解压并安装 JDK…", StatusTone::Working);
+                this.begin_activity("正在解压并安装 JDK…");
                 cx.notify();
             });
             let release_label = release2.display_name();
@@ -360,26 +396,33 @@ impl JdkPanel {
                 .background_executor()
                 .spawn(async move { service2.install_from_archive(&release2, prepared) })
                 .await;
+            let (ok, msg) = match &result {
+                Ok(install) => (
+                    true,
+                    format!(
+                        "安装完成：{} → {}",
+                        install.display_name(),
+                        install.java_home
+                    ),
+                ),
+                Err(err) => (false, format!("安装失败：{err}")),
+            };
+            finish_task(&tasks, task_id, ok, msg.clone(), cx);
             let _ = this.update(cx, |this, cx| {
                 this.pending = None;
                 match result {
                     Ok(install) => {
-                        let msg = format!(
-                            "安装完成：{} → {}",
-                            install.display_name(),
-                            install.java_home
-                        );
                         crate::core::operation_log::record_success(
                             "JDK", "安装", &install.display_name(), &msg,
                         );
                         this.refresh_installs(cx);
-                        this.set_status(msg, StatusTone::Success);
+                        this.settle();
                     }
                     Err(err) => {
                         crate::core::operation_log::record_failure(
                             "JDK", "安装", &release_label, "安装失败", &err,
                         );
-                        this.set_status(format!("安装失败：{err}"), StatusTone::Error);
+                        this.settle_to(format!("安装失败：{err}"), StatusTone::Error);
                     }
                 }
                 cx.notify();
@@ -388,7 +431,7 @@ impl JdkPanel {
         .detach();
     }
 
-    fn install_local_zip(&mut self, cx: &mut Context<Self>) {
+    fn install_local_zip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
@@ -428,10 +471,10 @@ impl JdkPanel {
             archive_name,
             local_path: Some(path),
         };
-        self.install_release(release, cx);
+        self.install_release(release, window, cx);
     }
 
-    fn import_local(&mut self, cx: &mut Context<Self>) {
+    fn import_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
@@ -442,26 +485,35 @@ impl JdkPanel {
             return;
         };
         self.pending = Some("__import__".to_string());
-        self.set_status("正在识别本机 JDK…", StatusTone::Working);
+        let task_id = self.tasks.update(cx, |tasks, cx| {
+            tasks.start("JDK", "导入本机 JDK", "jdk:import", cx)
+        });
+        self.begin_activity("正在识别本机 JDK…");
         cx.notify();
 
+        let tasks = self.tasks.clone();
         let service = self.service.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { service.import_local(&dir) })
                 .await;
+            let (ok, msg) = match &result {
+                Ok(install) => (
+                    true,
+                    format!("已导入 {} → {}", install.display_name(), install.java_home),
+                ),
+                Err(err) => (false, format!("导入失败：{err}")),
+            };
+            finish_task(&tasks, task_id, ok, msg.clone(), cx);
             let _ = this.update(cx, |this, cx| {
                 this.pending = None;
                 match result {
-                    Ok(install) => {
+                    Ok(_) => {
                         this.refresh_installs(cx);
-                        this.set_status(
-                            format!("已导入 {} → {}", install.display_name(), install.java_home),
-                            StatusTone::Success,
-                        );
+                        this.settle();
                     }
-                    Err(err) => this.set_status(format!("导入失败：{err}"), StatusTone::Error),
+                    Err(err) => this.settle_to(format!("导入失败：{err}"), StatusTone::Error),
                 }
                 cx.notify();
             });
@@ -564,7 +616,7 @@ impl JdkPanel {
                                         .on_click(move |_event, window, cx| {
                                             if let Some(panel) = weak_install.upgrade() {
                                                 panel.update(cx, |panel, cx| {
-                                                    panel.install_local_zip(cx)
+                                                    panel.install_local_zip(window, cx)
                                                 });
                                             }
                                             window.close_dialog(cx);
@@ -618,21 +670,30 @@ impl JdkPanel {
         cx.notify();
     }
 
-    pub(crate) fn uninstall(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn uninstall(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
         self.pending = Some(id.to_string());
-        self.set_status("正在卸载 JDK…", StatusTone::Working);
+        let task_id = self.tasks.update(cx, |tasks, cx| {
+            tasks.start("JDK", format!("卸载 {id}"), format!("jdk:{id}"), cx)
+        });
+        self.begin_activity("正在卸载 JDK…");
         cx.notify();
+        let tasks = self.tasks.clone();
         let service = self.service.clone();
         let id = id.to_string();
         let id_label = id.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { service.uninstall(&id) })
                 .await;
+            let (ok, msg) = match &result {
+                Ok(()) => (true, "JDK 已卸载".to_string()),
+                Err(err) => (false, format!("卸载失败：{err}")),
+            };
+            finish_task(&tasks, task_id, ok, msg.clone(), cx);
             let _ = this.update(cx, |this, cx| {
                 this.pending = None;
                 match result {
@@ -641,13 +702,13 @@ impl JdkPanel {
                             "JDK", "卸载", &id_label, "JDK 已卸载",
                         );
                         this.refresh_installs(cx);
-                        this.set_status("JDK 已卸载", StatusTone::Success);
+                        this.settle();
                     }
                     Err(err) => {
                         crate::core::operation_log::record_failure(
                             "JDK", "卸载", &id_label, "卸载失败", &err,
                         );
-                        this.set_status(format!("卸载失败：{err}"), StatusTone::Error);
+                        this.settle_to(format!("卸载失败：{err}"), StatusTone::Error);
                     }
                 }
                 cx.notify();

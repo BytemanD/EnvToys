@@ -146,10 +146,10 @@ impl MavenTableDelegate {
                             .label(if installing { "安装中" } else { "安装" })
                             .disabled(busy)
                             .when(installing, |b| b.child(Spinner::new().xsmall()))
-                            .on_click(move |_event, _window, cx| {
+                            .on_click(move |_event, window, cx| {
                                 if let Some(panel) = weak_install.upgrade() {
                                     let _ = panel.update(cx, |panel, cx| {
-                                        panel.install_release(release.clone(), cx);
+                                        panel.install_release(release.clone(), window, cx);
                                     });
                                 }
                             }),
@@ -195,10 +195,10 @@ impl MavenTableDelegate {
                             PopupMenuItem::new("卸载")
                                 .danger()
                                 .disabled(busy)
-                                .on_click(move |_event, _window, cx| {
+                                .on_click(move |_event, window, cx| {
                                     if let Some(panel) = weak_uninstall.upgrade() {
                                         let _ = panel.update(cx, |panel, cx| {
-                                            panel.uninstall(&id_uninstall, cx);
+                                            panel.uninstall(&id_uninstall, window, cx);
                                         });
                                     }
                                 }),
@@ -245,10 +245,10 @@ impl MavenTableDelegate {
                                 PopupMenuItem::new(format!("卸载：{dir_label}"))
                                     .danger()
                                     .disabled(busy)
-                                    .on_click(move |_event, _window, cx| {
+                                    .on_click(move |_event, window, cx| {
                                         if let Some(panel) = weak_uninstall.upgrade() {
                                             let _ = panel.update(cx, |panel, cx| {
-                                                panel.uninstall(&id_uninstall, cx);
+                                                panel.uninstall(&id_uninstall, window, cx);
                                             });
                                         }
                                     }),

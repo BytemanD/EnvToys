@@ -91,7 +91,7 @@ impl MavenPanel {
                     })
                     .disabled(busy)
                     .when(importing, |button| button.child(Spinner::new().xsmall()))
-                    .on_click(cx.listener(|this, _, _, cx| this.import_local(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.import_local(window, cx))),
             )
             .child(
                 Button::new("maven-open-settings-dialog")
@@ -157,7 +157,7 @@ impl MavenPanel {
                 .child(ListSkeleton::new(5))
                 .into_any_element()
         } else if !has_rows {
-            self.render_empty(mode)
+            self.render_empty(mode, cx)
         } else {
             div()
                 .flex_1()
@@ -211,18 +211,36 @@ impl MavenPanel {
     }
 
     /// 无数据时按当前视图给出对应空态。
-    fn render_empty(&self, mode: ListViewMode) -> AnyElement {
+    fn render_empty(&self, mode: ListViewMode, cx: &mut Context<Self>) -> AnyElement {
         match mode {
             ListViewMode::Installed => EmptyState::new("尚未安装 Maven")
-                .description("右上角可离线安装、引用本机 Maven，或切到「在线」下载归档。")
+                .description("下载官方 Maven 归档，或引用本机已有的 Maven。")
+                .action(
+                    Button::new("maven-empty-online")
+                        .primary()
+                        .icon(icons::icon_plus())
+                        .label("浏览在线版本")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_view_mode(ListViewMode::Online, cx)
+                        })),
+                )
                 .compact()
                 .into_any_element(),
             ListViewMode::Online => EmptyState::new("暂无可安装版本")
-                .description("切换系列或点击刷新按钮重试，也可以从本地 zip 安装。")
+                .description("切换系列或刷新目录重试，也可从本地 zip 安装。")
                 .compact()
                 .into_any_element(),
             ListViewMode::All => EmptyState::new("没有可显示的 Maven")
-                .description("安装本机 Maven，或切到「在线」浏览可下载版本。")
+                .description("下载在线版本，或引用本机 Maven。")
+                .action(
+                    Button::new("maven-empty-online-all")
+                        .primary()
+                        .icon(icons::icon_plus())
+                        .label("浏览在线版本")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_view_mode(ListViewMode::Online, cx)
+                        })),
+                )
                 .compact()
                 .into_any_element(),
         }

@@ -118,7 +118,7 @@ impl AgentSkillPanel {
         });
 
         let content: AnyElement = if self.installed.is_empty() {
-            self.render_empty()
+            self.render_empty(cx)
         } else {
             div()
                 .flex_1()
@@ -137,13 +137,22 @@ impl AgentSkillPanel {
             .into_any_element()
     }
 
-    fn render_empty(&self) -> AnyElement {
+    fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
         match AgentSkillService::skills_root() {
             Ok(root) => EmptyState::new("尚未发现已安装 Skill")
                 .description(format!(
-                    "点上方「在线安装」搜索安装，或把 SKILL.md 放入 {}。",
+                    "把 SKILL.md 放入 {}，或直接搜索在线 Skill。",
                     root.display()
                 ))
+                .action(
+                    Button::new("skill-empty-install")
+                        .primary()
+                        .icon(icons::icon_plus())
+                        .label("在线安装")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_search_dialog(window, cx)
+                        })),
+                )
                 .compact()
                 .into_any_element(),
             Err(err) => EmptyState::new("无法确定全局 Skill 目录")

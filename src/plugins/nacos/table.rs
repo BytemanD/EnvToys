@@ -142,10 +142,10 @@ impl TableDelegate for NacosTableDelegate {
                             .xsmall()
                             .label("安装")
                             .disabled(row_action_disabled)
-                            .on_click(move |_event, _window, cx| {
+                            .on_click(move |_event, window, cx| {
                                 if let Some(panel) = weak_main.upgrade() {
                                     let _ = panel.update(cx, |panel, cx| {
-                                        panel.run_action(row_ix, InstanceAction::Install, cx);
+                                        panel.run_action(row_ix, InstanceAction::Install, window, cx);
                                     });
                                 }
                             })
@@ -155,10 +155,10 @@ impl TableDelegate for NacosTableDelegate {
                             .xsmall()
                             .label("关闭")
                             .disabled(stop_disabled)
-                            .on_click(move |_event, _window, cx| {
+                            .on_click(move |_event, window, cx| {
                                 if let Some(panel) = weak_main.upgrade() {
                                     let _ = panel.update(cx, |panel, cx| {
-                                        panel.run_action(row_ix, InstanceAction::Stop, cx);
+                                        panel.run_action(row_ix, InstanceAction::Stop, window, cx);
                                     });
                                 }
                             })
@@ -168,10 +168,10 @@ impl TableDelegate for NacosTableDelegate {
                             .xsmall()
                             .label("启动")
                             .disabled(start_disabled)
-                            .on_click(move |_event, _window, cx| {
+                            .on_click(move |_event, window, cx| {
                                 if let Some(panel) = weak_main.upgrade() {
                                     let _ = panel.update(cx, |panel, cx| {
-                                        panel.run_action(row_ix, InstanceAction::Start, cx);
+                                        panel.run_action(row_ix, InstanceAction::Start, window, cx);
                                     });
                                 }
                             })
@@ -200,12 +200,13 @@ impl TableDelegate for NacosTableDelegate {
                                 menu = menu.item(
                                     PopupMenuItem::new("卸载")
                                         .disabled(row_action_disabled)
-                                        .on_click(move |_event, _window, cx| {
+                                        .on_click(move |_event, window, cx| {
                                             if let Some(panel) = weak_uninstall.upgrade() {
                                                 let _ = panel.update(cx, |panel, cx| {
                                                     panel.run_action(
                                                         row_ix,
                                                         InstanceAction::Uninstall,
+                                                        window,
                                                         cx,
                                                     );
                                                 });

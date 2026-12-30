@@ -23,10 +23,12 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Subscription, Window, div, px};
 
 use crate::components::design::{SPACE_2, StatusTone};
+use crate::components::ModuleStatus;
 use crate::components::typography::label;
 use crate::components::view_switch::ListViewMode;
 use crate::core::debounce::{DebouncedSave, DebouncedSaveHost, schedule_debounced_save};
 use crate::core::elevation::is_elevated;
+use crate::core::task_center::{TaskCenter, finish_task};
 use crate::core::winsw::{
     POLL_INTERVAL, POLL_TIMEOUT, SETTLE_TIMEOUT, display_status_during_action, is_non_terminal,
     is_success_terminal, should_continue_polling,
@@ -44,6 +46,7 @@ const SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 pub struct MysqlPanel {
     cfg: MysqlConfig,
     service: MysqlService,
+    tasks: Entity<TaskCenter>,
     pub(super) instances: Vec<MysqlInstance>,
     pub(super) busy: bool,
     /// `__deploy__` / `online:<version>`
@@ -68,8 +71,7 @@ pub struct MysqlPanel {
     /// 合并后的可见行缓存：键为当前版本过滤词，由 `refresh_table` 失效。
     rows_cache: RefCell<Option<(String, Vec<MysqlVersionRow>)>>,
 
-    status: String,
-    status_tone: StatusTone,
+    status: ModuleStatus,
     debounced_save: DebouncedSave,
 }
 
@@ -80,7 +82,7 @@ impl DebouncedSaveHost for MysqlPanel {
 }
 
 impl MysqlPanel {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(tasks: Entity<TaskCenter>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let cfg = MysqlConfig::load();
         let port_input =
             cx.new(|cx| InputState::new(window, cx).default_value(cfg.default_port.to_string()));
@@ -136,6 +138,7 @@ impl MysqlPanel {
         let mut this = Self {
             cfg,
             service: MysqlService::default(),
+            tasks,
             instances: Vec::new(),
             busy: false,
             pending: None,
@@ -154,8 +157,7 @@ impl MysqlPanel {
             view_mode: ListViewMode::default(),
             table_state,
             rows_cache: RefCell::new(None),
-            status: "就绪".into(),
-            status_tone: StatusTone::Info,
+            status: ModuleStatus::idle(),
             debounced_save: DebouncedSave::default(),
         };
         this.refresh(cx);
@@ -163,15 +165,26 @@ impl MysqlPanel {
     }
 
     fn set_status(&mut self, text: impl Into<String>, tone: StatusTone) {
-        self.status = text.into();
-        self.status_tone = tone;
+        self.status.summarize(text, tone);
+    }
+
+    fn begin_activity(&mut self, text: impl Into<String>) {
+        self.status.begin(text);
+    }
+
+    fn settle(&mut self) {
+        self.status.settle();
+    }
+
+    fn settle_to(&mut self, text: impl Into<String>, tone: StatusTone) {
+        self.status.settle_to(text, tone);
     }
 
     pub(crate) fn status_snapshot(&self) -> (String, StatusTone, bool) {
         (
-            self.status.clone(),
-            self.status_tone,
-            self.busy || self.pending.is_some() || self.row_action.is_some(),
+            self.status.text().to_string(),
+            self.status.tone(),
+            self.status.busy() || self.busy || self.pending.is_some() || self.row_action.is_some(),
         )
     }
 
@@ -370,7 +383,7 @@ impl MysqlPanel {
         .detach();
     }
 
-    fn deploy(&mut self, cx: &mut Context<Self>) {
+    fn deploy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
@@ -388,36 +401,49 @@ impl MysqlPanel {
 
         let port = self.cfg.default_port;
         self.pending = Some("__deploy__".to_string());
-        self.set_status(format!("正在部署 MySQL 实例（端口 {port}）…"), StatusTone::Working);
+        let task_id = self.tasks.update(cx, |tasks, cx| {
+            tasks.start("MySQL", "部署 MySQL 实例", "mysql:deploy", cx)
+        });
+        self.begin_activity(format!("正在部署 MySQL 实例（端口 {port}）…"));
         self.refresh_table(cx);
         cx.notify();
 
         let cfg = self.cfg.clone();
         let service = self.service.clone();
-        cx.spawn(async move |this, cx| {
+        let tasks = self.tasks.clone();
+        cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { service.deploy(&cfg, &zip_path, port) })
                 .await;
+            let (ok, msg) = match &result {
+                Ok(instance) => {
+                    let msg = format!(
+                        "已部署 MySQL {}（{}，端口 {}，root 初始无密码）",
+                        instance.version, instance.service_id, instance.port
+                    );
+                    crate::core::operation_log::record_outcome(
+                        "MySQL", "部署", &instance.service_id, true, &msg, &instance.install_dir,
+                    );
+                    (true, msg)
+                }
+                Err(err) => {
+                    crate::core::operation_log::record_outcome(
+                        "MySQL", "部署", "", false, "部署失败", err,
+                    );
+                    (false, format!("部署失败：{err}"))
+                }
+            };
+            finish_task(&tasks, task_id, ok, msg.clone(), cx);
             let updated = this.update(cx, |this, cx| {
                 this.pending = None;
                 match result {
-                    Ok(instance) => {
-                        let msg = format!(
-                            "已部署 MySQL {}（{}，端口 {}，root 初始无密码）",
-                            instance.version, instance.service_id, instance.port
-                        );
-                        crate::core::operation_log::record_outcome(
-                            "MySQL", "部署", &instance.service_id, true, &msg, &instance.install_dir,
-                        );
-                        this.set_status(msg, StatusTone::Success);
+                    Ok(_) => {
+                        this.settle();
                         this.refresh(cx);
                     }
-                    Err(err) => {
-                        crate::core::operation_log::record_outcome(
-                            "MySQL", "部署", "", false, "部署失败", &err,
-                        );
-                        this.set_status(format!("部署失败：{err}"), StatusTone::Error);
+                    Err(_) => {
+                        this.settle_to(msg, StatusTone::Error);
                         this.refresh_table(cx);
                         cx.notify();
                     }
@@ -484,7 +510,12 @@ impl MysqlPanel {
         cx.notify();
     }
 
-    pub(super) fn deploy_online(&mut self, version: String, cx: &mut Context<Self>) {
+    pub(super) fn deploy_online(
+        &mut self,
+        version: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.pending.is_some() {
             return;
         }
@@ -498,14 +529,23 @@ impl MysqlPanel {
         let port = self.cfg.default_port;
         let checksum = self.checksums.get(&feed::archive_name(&version)).cloned();
         self.pending = Some(format!("online:{version}"));
-        self.set_status(format!("正在下载并部署 MySQL {version}（端口 {port}）…"), StatusTone::Working);
+        let task_id = self.tasks.update(cx, |tasks, cx| {
+            tasks.start(
+                "MySQL",
+                format!("在线部署 MySQL {version}"),
+                format!("mysql:online:{version}"),
+                cx,
+            )
+        });
+        self.begin_activity(format!("正在下载并部署 MySQL {version}（端口 {port}）…"));
         self.refresh_table(cx);
         cx.notify();
 
         let cfg = self.cfg.clone();
         let service = self.service.clone();
         let version_label = version.clone();
-        cx.spawn(async move |this, cx| {
+        let tasks = self.tasks.clone();
+        cx.spawn_in(window, async move |this, cx| {
             let result: Result<MysqlInstance, String> = cx
                 .background_executor()
                 .spawn(async move {
@@ -515,25 +555,34 @@ impl MysqlPanel {
                     Ok(instance)
                 })
                 .await;
+            let (ok, msg) = match &result {
+                Ok(instance) => {
+                    let msg = format!(
+                        "已部署 MySQL {}（{}，端口 {}，root 初始无密码）",
+                        instance.version, instance.service_id, instance.port
+                    );
+                    crate::core::operation_log::record_outcome(
+                        "MySQL", "在线部署", &instance.service_id, true, &msg, &instance.install_dir,
+                    );
+                    (true, msg)
+                }
+                Err(err) => {
+                    crate::core::operation_log::record_outcome(
+                        "MySQL", "在线部署", &version_label, false, "在线部署失败", err,
+                    );
+                    (false, format!("在线部署失败：{err}"))
+                }
+            };
+            finish_task(&tasks, task_id, ok, msg.clone(), cx);
             let updated = this.update(cx, |this, cx| {
                 this.pending = None;
                 match result {
-                    Ok(instance) => {
-                        let msg = format!(
-                            "已部署 MySQL {}（{}，端口 {}，root 初始无密码）",
-                            instance.version, instance.service_id, instance.port
-                        );
-                        crate::core::operation_log::record_outcome(
-                            "MySQL", "在线部署", &instance.service_id, true, &msg, &instance.install_dir,
-                        );
-                        this.set_status(msg, StatusTone::Success);
+                    Ok(_) => {
+                        this.settle();
                         this.refresh(cx);
                     }
-                    Err(err) => {
-                        crate::core::operation_log::record_outcome(
-                            "MySQL", "在线部署", &version_label, false, "在线部署失败", &err,
-                        );
-                        this.set_status(format!("在线部署失败：{err}"), StatusTone::Error);
+                    Err(_) => {
+                        this.settle_to(msg, StatusTone::Error);
                         this.refresh_table(cx);
                         cx.notify();
                     }
@@ -546,13 +595,25 @@ impl MysqlPanel {
         .detach();
     }
 
-    pub(super) fn run_action_by_id(&mut self, service_id: &str, action: InstanceAction, cx: &mut Context<Self>) {
+    pub(super) fn run_action_by_id(
+        &mut self,
+        service_id: &str,
+        action: InstanceAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(idx) = self.instances.iter().position(|i| i.service_id == service_id) {
-            self.run_action(idx, action, cx);
+            self.run_action(idx, action, window, cx);
         }
     }
 
-    pub(super) fn run_action(&mut self, idx: usize, action: InstanceAction, cx: &mut Context<Self>) {
+    pub(super) fn run_action(
+        &mut self,
+        idx: usize,
+        action: InstanceAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.pending.is_some() {
             return;
         }
@@ -581,6 +642,23 @@ impl MysqlPanel {
 
         let xml_path = instance.xml_path.clone();
         let service_id = instance.service_id.clone();
+        let key = format!("mysql:{service_id}");
+        if self.tasks.read(cx).has_active(&key) {
+            self.set_status(
+                format!("{service_id} 正在进行其他操作，请稍候"),
+                StatusTone::Warning,
+            );
+            cx.notify();
+            return;
+        }
+        let task_id = self.tasks.update(cx, |tasks, cx| {
+            tasks.start(
+                "MySQL",
+                format!("{} {}", action.label(), service_id),
+                key,
+                cx,
+            )
+        });
         self.row_action = Some((service_id.clone(), action));
         let initial = match action {
             InstanceAction::Start => ServiceStatus::Starting,
@@ -588,14 +666,15 @@ impl MysqlPanel {
             _ => instance.status,
         };
         self.apply_row_status(&service_id, initial, String::new());
-        self.set_status(format!("正在 {} {}…", action.label(), service_id), StatusTone::Working);
+        self.begin_activity(format!("正在 {} {}…", action.label(), service_id));
         self.refresh_table(cx);
         cx.notify();
 
         let cfg = self.cfg.clone();
         let service = self.service.clone();
         let target_instance = instance.clone();
-        cx.spawn(async move |this, cx| {
+        let tasks = self.tasks.clone();
+        cx.spawn_in(window, async move |this, cx| {
             let outcome = {
                 let cfg = cfg.clone();
                 let service = service.clone();
@@ -615,30 +694,24 @@ impl MysqlPanel {
             };
 
             if let ActionOutcome::Blocked(output) = outcome {
+                let verb = action.label();
+                let ok = output.success();
+                let detail = output.summary();
+                let message = if ok {
+                    format!("{verb} {service_id} 完成")
+                } else {
+                    format!("{verb} {service_id}：{}", first_line(&detail))
+                };
+                crate::core::operation_log::record_outcome(
+                    "MySQL", verb, &service_id, ok, &message, &detail,
+                );
+                finish_task(&tasks, task_id, ok, message.clone(), cx);
                 let updated = this.update(cx, |this, cx| {
                     this.row_action = None;
-                    let verb = action.label();
-                    if output.success() {
-                        let msg = format!("{verb} {service_id} 完成");
-                        crate::core::operation_log::record_outcome(
-                            "MySQL", verb, &service_id, true, &msg, "",
-                        );
-                        this.set_status(msg, StatusTone::Success);
+                    if ok {
+                        this.settle();
                     } else {
-                        let detail = output.summary();
-                        let summary_text = first_line(&detail);
-                        crate::core::operation_log::record_outcome(
-                            "MySQL",
-                            verb,
-                            &service_id,
-                            false,
-                            &format!("{verb} {service_id}：{summary_text}"),
-                            &detail,
-                        );
-                        this.set_status(
-                            format!("{verb} {service_id}：{summary_text}"),
-                            StatusTone::Error,
-                        );
+                        this.settle_to(message, StatusTone::Error);
                     }
                     cx.notify();
                     this.refresh(cx);
@@ -654,14 +727,26 @@ impl MysqlPanel {
                 ActionOutcome::Blocked(_) => unreachable!(),
             };
             if !spawned {
+                let reason = "命令进程未能启动";
+                let (message, tone) = match action {
+                    InstanceAction::Start => (format!("启动失败：{reason}"), StatusTone::Error),
+                    InstanceAction::Stop => {
+                        (format!("关闭结果未知：{reason}"), StatusTone::Warning)
+                    }
+                    _ => (format!("{}失败：{reason}", action.label()), StatusTone::Error),
+                };
+                crate::core::operation_log::record_failure(
+                    "MySQL", action.label(), &service_id, &message, reason,
+                );
+                finish_task(&tasks, task_id, false, message.clone(), cx);
                 let updated = this.update(cx, |this, cx| {
                     this.row_action = None;
-                    this.apply_row_status(&service_id, ServiceStatus::Unknown, "命令进程未能启动".to_string());
-                    match action {
-                        InstanceAction::Start => this.set_status("启动失败：命令进程未能启动", StatusTone::Error),
-                        InstanceAction::Stop => this.set_status("关闭结果未知：命令进程未能启动", StatusTone::Warning),
-                        _ => {}
-                    }
+                    this.apply_row_status(
+                        &service_id,
+                        ServiceStatus::Unknown,
+                        reason.to_string(),
+                    );
+                    this.settle_to(message, tone);
                     this.refresh_table(cx);
                     cx.notify();
                 });
@@ -711,43 +796,77 @@ impl MysqlPanel {
             let final_status = display_status_during_action(action, status, started_at.elapsed());
             let detail_summary = first_line(&detail);
             let needs_settle = !is_success_terminal(action, final_status);
+            let (ok, message, tone) = match action {
+                InstanceAction::Start => match final_status {
+                    ServiceStatus::Running => (
+                        true,
+                        format!("启动 {service_id} 完成"),
+                        StatusTone::Success,
+                    ),
+                    ServiceStatus::Stopped => {
+                        let reason = if !detail_summary.is_empty() {
+                            detail_summary.clone()
+                        } else {
+                            "服务未进入运行状态".to_string()
+                        };
+                        (false, format!("启动失败：{reason}"), StatusTone::Error)
+                    }
+                    _ => (
+                        false,
+                        "启动超时，服务可能仍在启动中".to_string(),
+                        StatusTone::Warning,
+                    ),
+                },
+                InstanceAction::Stop => match final_status {
+                    ServiceStatus::Stopped => (
+                        true,
+                        format!("关闭 {service_id} 完成"),
+                        StatusTone::Success,
+                    ),
+                    ServiceStatus::Running => (
+                        false,
+                        format!("关闭未完成，{service_id} 仍在运行"),
+                        StatusTone::Warning,
+                    ),
+                    _ => (
+                        false,
+                        "关闭超时，服务可能仍在停止中".to_string(),
+                        StatusTone::Warning,
+                    ),
+                },
+                _ => (
+                    true,
+                    format!("{} {service_id} 完成", action.label()),
+                    StatusTone::Success,
+                ),
+            };
+            crate::core::operation_log::record_outcome(
+                "MySQL",
+                action.label(),
+                &service_id,
+                ok,
+                &message,
+                &detail_summary,
+            );
+            finish_task(&tasks, task_id, ok, message.clone(), cx);
             let updated = this.update(cx, |this, cx| {
                 this.row_action = None;
                 this.apply_row_status(&service_id, final_status, detail);
-                match action {
-                    InstanceAction::Start => match final_status {
-                        ServiceStatus::Running => {
-                            let msg = format!("启动 {service_id} 完成");
-                            crate::core::operation_log::record_outcome(
-                                "MySQL", "启动", &service_id, true, &msg, "",
-                            );
-                            this.set_status(msg, StatusTone::Success)
-                        }
-                        ServiceStatus::Stopped => {
-                            let reason = if !detail_summary.is_empty() { detail_summary.clone() } else { "服务未进入运行状态".to_string() };
-                            crate::core::operation_log::record_outcome(
-                                "MySQL", "启动", &service_id, false, &reason, &detail_summary,
-                            );
-                            this.set_status(format!("启动失败：{reason}"), StatusTone::Error)
-                        }
-                        _ => this.set_status("启动超时，服务可能仍在启动中", StatusTone::Warning),
-                    },
-                    InstanceAction::Stop => match final_status {
-                        ServiceStatus::Stopped => {
-                            let msg = format!("关闭 {service_id} 完成");
-                            crate::core::operation_log::record_outcome(
-                                "MySQL", "关闭", &service_id, true, &msg, "",
-                            );
-                            this.set_status(msg, StatusTone::Success)
-                        }
-                        ServiceStatus::Running => this.set_status(format!("关闭未完成，{service_id} 仍在运行"), StatusTone::Warning),
-                        _ => this.set_status("关闭超时，服务可能仍在停止中", StatusTone::Warning),
-                    },
-                    _ => {}
+                if ok {
+                    this.settle();
+                } else {
+                    this.settle_to(message, tone);
                 }
                 this.refresh_table(cx);
                 if needs_settle {
-                    this.spawn_settle_poll(action, service_id.clone(), xml_path.clone(), cfg.clone(), service.clone(), cx);
+                    this.spawn_settle_poll(
+                        action,
+                        service_id.clone(),
+                        xml_path.clone(),
+                        cfg.clone(),
+                        service.clone(),
+                        cx,
+                    );
                 }
                 cx.notify();
             });
@@ -802,7 +921,12 @@ impl MysqlPanel {
         }
     }
 
-    pub(super) fn delete_instance(&mut self, idx: usize, cx: &mut Context<Self>) {
+    pub(super) fn delete_instance(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.pending.is_some() {
             return;
         }
@@ -818,34 +942,45 @@ impl MysqlPanel {
             return;
         }
         let service_id = instance.service_id.clone();
+        let key = format!("mysql:{service_id}");
+        if self.tasks.read(cx).has_active(&key) {
+            self.set_status(
+                format!("{service_id} 正在进行其他操作，请稍候"),
+                StatusTone::Warning,
+            );
+            cx.notify();
+            return;
+        }
+        let task_id = self.tasks.update(cx, |tasks, cx| {
+            tasks.start("MySQL", format!("删除 {service_id}"), key, cx)
+        });
         self.row_action = Some((service_id.clone(), InstanceAction::Delete));
-        self.set_status(format!("正在删除 {}…", service_id), StatusTone::Working);
+        self.begin_activity(format!("正在删除 {service_id}…"));
         self.refresh_table(cx);
         cx.notify();
 
         let cfg = self.cfg.clone();
         let service = self.service.clone();
-        cx.spawn(async move |this, cx| {
+        let tasks = self.tasks.clone();
+        cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { service.delete_local(&cfg, &instance) })
                 .await;
+            let (ok, message, err_detail) = match &result {
+                Ok(()) => (true, format!("已删除 {service_id}"), String::new()),
+                Err(err) => (false, format!("删除失败：{err}"), err.clone()),
+            };
+            crate::core::operation_log::record_outcome(
+                "MySQL", "删除实例", &service_id, ok, &message, &err_detail,
+            );
+            finish_task(&tasks, task_id, ok, message.clone(), cx);
             let updated = this.update(cx, |this, cx| {
                 this.row_action = None;
-                match result {
-                    Ok(_) => {
-                        let msg = format!("已删除 {service_id}");
-                        crate::core::operation_log::record_outcome(
-                            "MySQL", "删除实例", &service_id, true, &msg, "",
-                        );
-                        this.set_status(msg, StatusTone::Success)
-                    }
-                    Err(err) => {
-                        crate::core::operation_log::record_outcome(
-                            "MySQL", "删除实例", &service_id, false, "删除失败", &err,
-                        );
-                        this.set_status(format!("删除失败：{err}"), StatusTone::Error)
-                    }
+                if ok {
+                    this.settle();
+                } else {
+                    this.settle_to(message, StatusTone::Error);
                 }
                 cx.notify();
                 this.refresh(cx);

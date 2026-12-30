@@ -7,6 +7,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, Render, Window};
 
 use crate::components::design::StatusTone;
+use crate::core::task_center::TaskCenter;
 
 use crate::plugins::java::jdk::view::JdkPanel;
 use crate::plugins::java::maven::view::MavenPanel;
@@ -19,9 +20,13 @@ pub struct JavaPanel {
 }
 
 impl JavaPanel {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let jdk = cx.new(|cx| JdkPanel::new(window, cx));
-        let maven = cx.new(|cx| MavenPanel::new(window, cx));
+    pub fn new(
+        tasks: Entity<TaskCenter>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let jdk = cx.new(|cx| JdkPanel::new(tasks.clone(), window, cx));
+        let maven = cx.new(|cx| MavenPanel::new(tasks, window, cx));
         // 子面板状态变化要透传到父视图，工作台才能刷新底部全局状态栏。
         cx.observe(&jdk, |_, _, cx| cx.notify()).detach();
         cx.observe(&maven, |_, _, cx| cx.notify()).detach();

@@ -6,7 +6,9 @@
 
 use std::time::{Duration, Instant};
 
-use gpui_kit::{Context, SharedString};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{AsyncWindowContext, Context, Entity, SharedString};
 
 /// 终态记录保留条数，超出后丢弃最旧的（更早的归档在操作历史里）。
 const KEEP_FINISHED: usize = 20;
@@ -203,6 +205,37 @@ pub fn format_elapsed(elapsed: Duration) -> String {
         60..=3599 => format!("{}m {:02}s", secs / 60, secs % 60),
         _ => format!("{}h {:02}m", secs / 3600, secs % 3600 / 60),
     }
+}
+
+/// 任务终态统一收尾：更新任务中心并发桌面通知。
+///
+/// 各模块的异步操作在结束时调用它，避免在散落的终态里各自写 `succeed/fail + push_notification`。
+/// 成功与失败都弹通知；状态栏是否回稳定摘要由调用方按「成功 settle / 失败固化」另行处理。
+pub fn finish_task(
+    tasks: &Entity<TaskCenter>,
+    id: u64,
+    ok: bool,
+    message: impl Into<String>,
+    cx: &mut AsyncWindowContext,
+) {
+    let message = message.into();
+    tasks.update(cx, |tasks, cx| {
+        if ok {
+            tasks.succeed(id, message.clone(), cx);
+        } else {
+            tasks.fail(id, message.clone(), cx);
+        }
+    });
+    let _ = cx.update(|window, cx| {
+        window.push_notification(
+            if ok {
+                Notification::success(message)
+            } else {
+                Notification::error(message)
+            },
+            cx,
+        );
+    });
 }
 
 #[cfg(test)]

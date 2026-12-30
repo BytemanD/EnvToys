@@ -87,7 +87,7 @@ impl NacosPanel {
                                                 .iter()
                                                 .position(|i| i.service_id == service_id_confirm)
                                             {
-                                                this.delete_instance(pos, cx);
+                                                this.delete_instance(pos, window, cx);
                                             }
                                         });
                                     }

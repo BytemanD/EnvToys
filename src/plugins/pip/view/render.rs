@@ -49,7 +49,9 @@ impl PipPanel {
                 Button::new("import-env")
                     .ghost()
                     .label("导入虚拟环境")
-                    .on_click(cx.listener(|this, _, _, cx| this.import_environment(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.import_environment(window, cx)
+                    })),
             )
             .child(
                 Button::new("config-env")
@@ -80,7 +82,9 @@ impl PipPanel {
                     .warning()
                     .label("移除")
                     .disabled(self.selected_env.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| this.remove_selected(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.remove_selected(window, cx)
+                    })),
             )
             .into_any_element()
     }
@@ -201,7 +205,16 @@ impl PipPanel {
         if self.selected_env.is_none() {
             pane = pane.child(
                 EmptyState::new("请先选择 Python 环境")
-                    .description("从上方下拉选择已发现环境，或导入虚拟环境")
+                    .description("从上方下拉选择已发现环境，或导入一个虚拟环境。")
+                    .action(
+                        Button::new("pip-empty-import-env")
+                            .primary()
+                            .icon(icons::icon_plus())
+                            .label("导入环境")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.import_environment(window, cx)
+                            })),
+                    )
                     .compact(),
             );
         } else if self.busy && self.packages.is_empty() {
@@ -209,7 +222,16 @@ impl PipPanel {
         } else if self.packages.is_empty() {
             pane = pane.child(
                 EmptyState::new("该环境没有已安装的包")
-                    .description("点击「安装」添加包，或切换其他环境")
+                    .description("安装一个包，或切换到其他环境。")
+                    .action(
+                        Button::new("pip-empty-install")
+                            .primary()
+                            .icon(icons::icon_plus())
+                            .label("安装包")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_install_dialog(window, cx)
+                            })),
+                    )
                     .compact(),
             );
         } else if filtered_empty {

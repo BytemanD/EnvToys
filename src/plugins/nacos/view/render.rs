@@ -55,7 +55,7 @@ impl NacosPanel {
                     .when(self.pending.as_deref() == Some("__deploy__"), |this| {
                         this.child(Spinner::new().xsmall())
                     })
-                    .on_click(cx.listener(|this, _, _, cx| this.deploy(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.deploy(window, cx))),
             )
             .content(div().flex_1())
             .child(
@@ -80,7 +80,7 @@ impl NacosPanel {
     }
 
     /// 实例列表：版本、服务 id、状态、目录与生命周期操作（DataTable）。
-    fn render_instance_pane(&self, _cx: &mut Context<Self>) -> AnyElement {
+    fn render_instance_pane(&self, cx: &mut Context<Self>) -> AnyElement {
         // 首次加载尚无数据时用骨架屏；已有数据时保留旧行，只在顶部扫一条细进度条。
         if self.busy && self.instances.is_empty() {
             return v_flex()
@@ -102,9 +102,24 @@ impl NacosPanel {
                 .bordered(true),
             )
             .when(self.instances.is_empty(), |this| {
+                // 还没选离线包时把「选择包」放到空态里，选好直接部署。
+                let action = if self.picked_zip.is_some() {
+                    Button::new("nacos-empty-deploy")
+                        .primary()
+                        .label("部署")
+                        .disabled(self.pending.is_some())
+                        .on_click(cx.listener(|this, _, window, cx| this.deploy(window, cx)))
+                } else {
+                    Button::new("nacos-empty-pick")
+                        .primary()
+                        .icon(icons::icon_folder())
+                        .label("选择离线包")
+                        .on_click(cx.listener(|this, _, _, cx| this.pick_zip(cx)))
+                };
                 this.child(
                     EmptyState::new("尚未部署 Nacos 实例")
-                        .description("选择 nacos-server zip 离线包后点击「部署」")
+                        .description("选择 nacos-server zip 包，填入鉴权配置后一键部署。")
+                        .action(action)
                         .compact(),
                 )
             })

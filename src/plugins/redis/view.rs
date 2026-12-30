@@ -11,15 +11,15 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::table::TableState;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, AsyncWindowContext, Context, Entity, Subscription, Window};
+use gpui_kit::{App, Context, Entity, Subscription, Window};
 
 use crate::components::design::StatusTone;
+use crate::components::ModuleStatus;
 use crate::core::elevation::is_elevated;
 use crate::core::operation_log;
-use crate::core::task_center::TaskCenter;
+use crate::core::task_center::{TaskCenter, finish_task};
 use crate::core::winsw::{
     POLL_INTERVAL, POLL_TIMEOUT, SETTLE_TIMEOUT, display_status_during_action, first_line,
     is_non_terminal, is_success_terminal, should_continue_polling,
@@ -47,8 +47,7 @@ pub struct RedisPanel {
     query: Entity<gpui_kit::component::input::InputState>,
     _query_events: Subscription,
     table_state: Entity<TableState<RedisTableDelegate>>,
-    status: String,
-    status_tone: StatusTone,
+    status: ModuleStatus,
 }
 
 impl RedisPanel {
@@ -71,6 +70,8 @@ impl RedisPanel {
             TableState::new(RedisTableDelegate::new(panel_entity.downgrade()), window, cx)
         });
 
+        let mut status = ModuleStatus::idle();
+        status.summarize("就绪", StatusTone::Info);
         let mut this = Self {
             tasks,
             cfg: RedisConfig::load(),
@@ -82,23 +83,21 @@ impl RedisPanel {
             query,
             _query_events: query_events,
             table_state,
-            status: "就绪".into(),
-            status_tone: StatusTone::Info,
+            status,
         };
         this.refresh(cx);
         this
     }
 
     fn set_status(&mut self, text: impl Into<String>, tone: StatusTone) {
-        self.status = text.into();
-        self.status_tone = tone;
+        self.status.summarize(text, tone);
     }
 
     pub(crate) fn status_snapshot(&self) -> (String, StatusTone, bool) {
         (
-            self.status.clone(),
-            self.status_tone,
-            self.busy || self.pending.is_some() || self.row_action.is_some(),
+            self.status.text().to_string(),
+            self.status.tone(),
+            self.status.busy() || self.busy || self.pending.is_some() || self.row_action.is_some(),
         )
     }
 
@@ -694,33 +693,6 @@ pub(super) fn deploy_task_key(source: RedisSource, version: &str) -> String {
 
 pub(super) fn instance_task_key(service_id: &str) -> String {
     format!("redis:{service_id}")
-}
-
-/// 终态统一收尾：更新任务中心并发桌面通知。
-fn finish_task(
-    tasks: &Entity<TaskCenter>,
-    id: u64,
-    ok: bool,
-    message: &str,
-    cx: &mut AsyncWindowContext,
-) {
-    tasks.update(cx, |tasks, cx| {
-        if ok {
-            tasks.succeed(id, message.to_string(), cx);
-        } else {
-            tasks.fail(id, message.to_string(), cx);
-        }
-    });
-    let _ = cx.update(|window, cx| {
-        window.push_notification(
-            if ok {
-                Notification::success(message.to_string())
-            } else {
-                Notification::error(message.to_string())
-            },
-            cx,
-        );
-    });
 }
 
 impl Render for RedisPanel {

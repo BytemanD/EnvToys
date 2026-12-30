@@ -112,8 +112,8 @@ impl SkillSearchView {
         let _ = self.table_state.update(cx, |table, cx| table.refresh(cx));
     }
 
-    /// 结果状态统一回写到面板状态栏：弹窗关闭后仍能在面板看到安装结果。
-    fn report_to_panel(
+    /// 同步提示回写：作为稳定摘要展示，直到下一次操作改写。
+    fn report_status(
         panel: &WeakEntity<AgentSkillPanel>,
         text: impl Into<String>,
         tone: StatusTone,
@@ -123,6 +123,41 @@ impl SkillSearchView {
             let text = text.into();
             let _ = panel.update(cx, |panel, cx| {
                 panel.set_status(text, tone);
+                cx.notify();
+            });
+        }
+    }
+
+    /// 安装活动开始：回写面板进入忙碌态。
+    fn report_activity(
+        panel: &WeakEntity<AgentSkillPanel>,
+        text: impl Into<String>,
+        cx: &mut gpui_kit::App,
+    ) {
+        if let Some(panel) = panel.upgrade() {
+            let text = text.into();
+            let _ = panel.update(cx, |panel, cx| {
+                panel.begin_activity(text);
+                cx.notify();
+            });
+        }
+    }
+
+    /// 安装终态回写：成功回到稳定摘要，失败把错误固化为摘要；结果另由 Notification 弹出。
+    fn report_result(
+        panel: &WeakEntity<AgentSkillPanel>,
+        text: impl Into<String>,
+        ok: bool,
+        cx: &mut gpui_kit::App,
+    ) {
+        if let Some(panel) = panel.upgrade() {
+            let text = text.into();
+            let _ = panel.update(cx, |panel, cx| {
+                if ok {
+                    panel.settle();
+                } else {
+                    panel.settle_to(text, StatusTone::Error);
+                }
                 cx.notify();
             });
         }
@@ -189,7 +224,7 @@ impl SkillSearchView {
         let pending_key = install_key(&item);
         let key = skill_task_key(&folder);
         if self.is_installed(&item) {
-            Self::report_to_panel(
+            Self::report_status(
                 &self.panel,
                 format!("{folder} 已安装，未覆盖"),
                 StatusTone::Info,
@@ -198,7 +233,7 @@ impl SkillSearchView {
             return;
         }
         if self.pending.contains(&pending_key) || self.tasks.read(cx).has_active(&key) {
-            Self::report_to_panel(
+            Self::report_status(
                 &self.panel,
                 format!("{folder} 已有任务在进行中"),
                 StatusTone::Warning,
@@ -211,10 +246,9 @@ impl SkillSearchView {
             tasks.start("Agent Skill", format!("安装 {folder}"), key, cx)
         });
         self.pending.insert(pending_key.clone());
-        Self::report_to_panel(
+        Self::report_activity(
             &self.panel,
             format!("正在安装 {folder}（来源 {}）...", item.source),
-            StatusTone::Working,
             cx,
         );
         cx.notify();
@@ -269,12 +303,7 @@ impl SkillSearchView {
                     cx,
                 );
                 // 弹窗可能已经关闭：面板状态与列表刷新不能依赖搜索视图仍然存活。
-                Self::report_to_panel(
-                    &panel,
-                    outcome,
-                    if ok { StatusTone::Success } else { StatusTone::Error },
-                    cx,
-                );
+                Self::report_result(&panel, outcome, ok, cx);
                 if ok {
                     if let Some(panel) = panel.upgrade() {
                         let _ = panel.update(cx, |panel, cx| panel.reload_installed(cx));

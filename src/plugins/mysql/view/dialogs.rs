@@ -75,7 +75,7 @@ impl MysqlPanel {
                                 .on_click(move |_event, window, cx| {
                                     if let Some(this) = weak_c.upgrade() {
                                         this.update(cx, |this, cx| {
-                                            this.deploy_online(version_confirm.clone(), cx);
+                                            this.deploy_online(version_confirm.clone(), window, cx);
                                         });
                                     }
                                     window.close_dialog(cx);
@@ -138,7 +138,7 @@ impl MysqlPanel {
                                     if let Some(this) = weak_c.upgrade() {
                                         this.update(cx, |this, cx| {
                                             if let Some(pos) = this.instances.iter().position(|i| i.service_id == service_id_confirm) {
-                                                this.delete_instance(pos, cx);
+                                                this.delete_instance(pos, window, cx);
                                             }
                                         });
                                     }
