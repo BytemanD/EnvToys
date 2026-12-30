@@ -3,22 +3,25 @@
 //! 作为独立 Entity 挂在弹窗里，这样弹窗内容会跟着任务中心的变化重绘，
 //! 而不需要把弹窗关掉重开才看到进度。
 
+use std::collections::HashSet;
 use std::time::Duration;
 
-use gpui_kit::component::{
-    ActiveTheme as _, Sizable, h_flex, spinner::Spinner, tag::Tag, v_flex,
-};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::collapsible::Collapsible;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable, h_flex, tag::Tag, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, ElementId, Entity, SharedString, Window, div, px};
+use gpui_kit::{Context, ElementId, Entity, SharedString, Window, div, percentage, px};
 
-use crate::components::design::{SPACE_1, SPACE_2};
-use crate::components::typography::caption;
+use crate::components::design::{self, RADIUS_MD, SPACE_2, SPACE_3, StatusBadge};
+use crate::components::typography::{body, caption};
 use crate::core::task_center::{TaskCenter, TaskState, format_elapsed};
 
 /// 任务列表：运行中在前，终态附结果说明。
 pub(crate) struct TasksView {
     tasks: Entity<TaskCenter>,
     running_only: bool,
+    /// 已展开详情（错误信息）的任务 id，按需展开避免长错误把列表撑到一屏只剩一两条。
+    expanded: HashSet<u64>,
 }
 
 impl TasksView {
@@ -44,6 +47,7 @@ impl TasksView {
         Self {
             tasks,
             running_only,
+            expanded: HashSet::new(),
         }
     }
 }
@@ -73,22 +77,27 @@ impl Render for TasksView {
                 .child(caption(empty).color(cx.theme().muted_foreground));
         }
 
-        v_flex()
-            .id(view_id)
-            .gap(px(SPACE_2)).children(
+        v_flex().id(view_id).gap(px(SPACE_2)).children(
             snapshots
                 .into_iter()
                 .map(|task| {
-                    let (color, running) = match task.state {
-                        TaskState::Running => (cx.theme().foreground, true),
+                    let id = task.id;
+                    let state = task.state;
+                    let (color, running) = match state {
+                        TaskState::Running => (cx.theme().accent, true),
                         TaskState::Done => (cx.theme().success, false),
                         TaskState::Failed => (cx.theme().danger, false),
                     };
-                    let message = (!task.message.is_empty()).then(|| {
-                        caption(task.message.clone())
-                            .color(cx.theme().muted_foreground)
-                            .truncate()
-                    });
+                    // 状态色只走描边：运行中强调、失败警示，其余用常规卡片描边，
+                    // 整卡染色会让一屏多条任务糊成一片。
+                    let border = match state {
+                        TaskState::Running => cx.theme().accent.alpha(0.35),
+                        TaskState::Failed => cx.theme().danger.alpha(0.35),
+                        TaskState::Done => design::card_border(cx),
+                    };
+                    // 只有带结果说明的任务才可折叠展开；没有说明的任务保持单行，不给一个点了没反应的箭头。
+                    let has_message = !task.message.is_empty();
+                    let is_open = self.expanded.contains(&id);
 
                     v_flex()
                         // 多条任务会同时出现「进行中」、相同耗时等重复文本；
@@ -96,11 +105,29 @@ impl Render for TasksView {
                         .id(ElementId::Name(SharedString::from(format!(
                             "task-row:{}:{}",
                             if self.running_only { "running" } else { "all" },
-                            task.id
+                            id
                         ))))
-                        .gap(px(SPACE_1))
+                        .w_full()
+                        .gap(px(SPACE_2))
+                        .p(px(SPACE_3))
+                        .rounded(px(RADIUS_MD))
+                        .bg(cx.theme().group_box)
+                        .border_1()
+                        .border_color(border)
+                        .when(has_message, |this| {
+                            // 整卡可点：展开/收起错误详情，与箭头联动。
+                            this.on_click(cx.listener(move |this, _event, _window, cx| {
+                                if this.expanded.contains(&id) {
+                                    this.expanded.remove(&id);
+                                } else {
+                                    this.expanded.insert(id);
+                                }
+                                cx.notify();
+                            }))
+                        })
                         .child(
                             h_flex()
+                                .w_full()
                                 .items_center()
                                 .gap(px(SPACE_2))
                                 .child(
@@ -108,16 +135,44 @@ impl Render for TasksView {
                                         .small()
                                         .child(div().child(task.module.clone())),
                                 )
-                                .child(caption(task.title.clone()).color(color).truncate())
-                                .child(div().flex_1())
-                                .when(running, |this| this.child(Spinner::new().xsmall()))
+                                // 标题占满剩余宽度，可换行，长标题不再被裁掉。
+                                .child(body(task.title.clone()).color(color).flex_1().min_w_0())
                                 .child(
                                     caption(format_elapsed(task.elapsed))
+                                        .tabular()
                                         .color(cx.theme().muted_foreground),
                                 )
-                                .child(caption(task.state.label()).color(color)),
+                                .child(
+                                    div().flex_shrink_0().child(
+                                        StatusBadge::new(state.label(), color).spinner(running),
+                                    ),
+                                )
+                                .when(has_message, |this| {
+                                    this.child(
+                                        Icon::new(IconName::ChevronDown)
+                                            .xsmall()
+                                            .flex_none()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .rotate(percentage(if is_open { 0.5 } else { 0. })),
+                                    )
+                                }),
                         )
-                        .when_some(message, |this, message| this.child(message))
+                        .when(has_message, |this| {
+                            this.child(
+                                Collapsible::new()
+                                    .open(is_open)
+                                    .motion_id(ElementId::Name(SharedString::from(format!(
+                                        "task-detail:{id}"
+                                    ))))
+                                    .content(
+                                        caption(task.message.clone())
+                                            .color(cx.theme().muted_foreground)
+                                            .px(px(SPACE_2))
+                                            .border_l_2()
+                                            .border_color(cx.theme().border),
+                                    ),
+                            )
+                        })
                 })
                 .collect::<Vec<_>>(),
         )

@@ -15,9 +15,9 @@ use crate::plugins::agent_skill::table::source_label;
 use crate::plugins::agent_skill::view::AgentSkillPanel;
 
 #[derive(Clone)]
-enum DetailLine {
-    Field(&'static str, String),
-    Separator,
+struct DetailLine {
+    label: &'static str,
+    value: String,
 }
 
 fn long_value(text: impl Into<String>) -> AnyElement {
@@ -30,7 +30,7 @@ fn long_value(text: impl Into<String>) -> AnyElement {
 
 fn field(label: &'static str, value: impl Into<String>) -> Option<DetailLine> {
     let value = value.into();
-    (!value.trim().is_empty()).then_some(DetailLine::Field(label, value))
+    (!value.trim().is_empty()).then_some(DetailLine { label, value })
 }
 
 fn build_lines(skill: &InstalledSkill) -> Vec<DetailLine> {
@@ -43,11 +43,6 @@ fn build_lines(skill: &InstalledSkill) -> Vec<DetailLine> {
     }
     lines.extend(field("描述", skill.description.clone()));
     lines.extend(field("本地目录", skill.path.display().to_string()));
-    lines.push(DetailLine::Separator);
-    lines.extend(field(
-        "安全说明",
-        "仅从 GitHub 仓库拉取文件内容，不执行任何脚本或包管理器命令。",
-    ));
     lines
 }
 
@@ -65,11 +60,8 @@ impl AgentSkillPanel {
                 .title("Skill 详情")
                 .width(px(580.))
                 .content(move |body, _window, _cx| {
-                    let items = lines.iter().map(|line| match line {
-                        DetailLine::Field(label, value) => {
-                            DescriptionItem::new(*label).value(long_value(value.clone()))
-                        }
-                        DetailLine::Separator => DescriptionItem::Separator,
+                    let items = lines.iter().map(|line| {
+                        DescriptionItem::new(line.label).value(long_value(line.value.clone()))
                     });
                     let list = DescriptionList::horizontal()
                         .columns(1)

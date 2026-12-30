@@ -7,9 +7,9 @@
 /// 加速镜像前缀（拼接在完整 `https://github.com/...` 地址前）。
 /// 顺序即优先级：实测 `cdn` 通常最快，`v4` 时快时慢，其余镜像与原地址依次兜底。
 pub const GH_PROXIES: &[&str] = &[
-    "https://cdn.gh-proxy.com/",
     "https://v4.gh-proxy.com/",
     "https://gh-proxy.com/",
+    "https://cdn.gh-proxy.com/",
 ];
 
 /// 生成按优先级排列的下载候选地址；最后一个始终是原始地址作为兜底。

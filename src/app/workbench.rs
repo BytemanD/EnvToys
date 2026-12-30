@@ -747,7 +747,7 @@ impl Workbench {
         window.open_sheet(cx, move |sheet, _window, _cx| {
             let view = view.clone();
             let tasks_clear = tasks_clear.clone();
-            sheet.title("任务").size(px(460.)).child(view).footer(
+            sheet.title("任务").size(px(520.)).child(view).footer(
                 h_flex().justify_end().child(
                     Button::new("tasks-clear-finished")
                         .ghost()
