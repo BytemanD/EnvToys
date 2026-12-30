@@ -13,7 +13,7 @@ use gpui_kit::{AnyElement, App, Context, Div, Stateful, WeakEntity, Window, div,
 
 use crate::components::design::{SPACE_1, table_row};
 use crate::components::typography::{body, caption, muted};
-use crate::plugins::agent_skill::models::{InstalledSkill, SkillSearchItem};
+use crate::plugins::agent_skill::models::{InstalledSkill, SkillSearchItem, format_installs};
 use crate::plugins::agent_skill::view::AgentSkillPanel;
 use crate::plugins::agent_skill::view::search::SkillSearchView;
 
@@ -197,7 +197,7 @@ impl TableDelegate for OnlineTableDelegate {
         match col_ix {
             0 => Column::new("name", "名称").width(px(250.)),
             1 => Column::new("source", "来源").width(px(220.)),
-            2 => Column::new("installs", "安装量").width(px(90.)),
+            2 => Column::new("installs", "安装量").width(px(72.)),
             _ => Column::new("actions", "操作")
                 .width(px(140.))
                 .selectable(false)
@@ -240,10 +240,10 @@ impl TableDelegate for OnlineTableDelegate {
                 .min_w_0()
                 .child(muted(item.source.clone()).truncate())
                 .into_any_element(),
-            2 => caption(format!("{}", item.installs)).into_any_element(),
+            2 => caption(format_installs(item.installs)).into_any_element(),
             _ => {
                 let (installed, installing) = view_entity.read_with(cx, |view, cx| {
-                    (view.is_installed(&folder_name(&item)), view.is_installing(&item, cx))
+                    (view.is_installed(&item), view.is_installing(&item, cx))
                 });
                 if installed {
                     return caption("已安装").color(cx.theme().success).into_any_element();

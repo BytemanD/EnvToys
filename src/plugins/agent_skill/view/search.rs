@@ -19,9 +19,9 @@ use crate::components::typography::{caption, muted};
 use crate::core::task_center::TaskCenter;
 use crate::core::operation_log;
 use crate::plugins::agent_skill::feed;
-use crate::plugins::agent_skill::models::SkillSearchItem;
+use crate::plugins::agent_skill::models::{InstalledSkill, SkillSearchItem, install_target};
 use crate::plugins::agent_skill::service::AgentSkillService;
-use crate::plugins::agent_skill::table::{OnlineTableDelegate, folder_name, install_key};
+use crate::plugins::agent_skill::table::{OnlineTableDelegate, install_key};
 use crate::plugins::agent_skill::view::{AgentSkillPanel, skill_task_key};
 
 pub(crate) struct SkillSearchView {
@@ -31,7 +31,7 @@ pub(crate) struct SkillSearchView {
     _search_events: Subscription,
     table_state: Entity<TableState<OnlineTableDelegate>>,
     rows: Vec<SkillSearchItem>,
-    installed: Vec<String>,
+    installed: Vec<InstalledSkill>,
     pending: BTreeSet<String>,
     loading: bool,
     error: Option<String>,
@@ -44,7 +44,7 @@ impl SkillSearchView {
     pub fn new(
         panel: WeakEntity<AgentSkillPanel>,
         tasks: Entity<TaskCenter>,
-        installed: Vec<String>,
+        installed: Vec<InstalledSkill>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -92,13 +92,20 @@ impl SkillSearchView {
             || self
                 .tasks
                 .read(cx)
-                .has_active(&skill_task_key(&folder_name(item)))
+                .has_active(&skill_task_key(&install_target(item, &self.installed)))
     }
 
-    pub(crate) fn is_installed(&self, folder: &str) -> bool {
-        self.installed
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(folder))
+    /// 已安装判定按「目标目录 + 来源」比对：同名 skill 来自不同仓库时，
+    /// 装其中一个不会把另一个也标成已安装。
+    pub(crate) fn is_installed(&self, item: &SkillSearchItem) -> bool {
+        let target = install_target(item, &self.installed);
+        self.installed.iter().any(|skill| {
+            skill.folder.eq_ignore_ascii_case(&target)
+                && skill
+                    .source
+                    .as_deref()
+                    .is_some_and(|source| source.eq_ignore_ascii_case(&item.source))
+        })
     }
 
     fn refresh_table(&mut self, cx: &mut Context<Self>) {
@@ -177,10 +184,11 @@ impl SkillSearchView {
 
     /// 安装在线结果：按 Skill 加锁，不同 Skill 可并行；终态回写面板并进入任务中心。
     pub(crate) fn install(&mut self, item: SkillSearchItem, window: &mut Window, cx: &mut Context<Self>) {
-        let folder = folder_name(&item);
+        // 目录被别的来源占用时会换成 `<目录>-<owner>`，任务键、标题与提示都用这个目标名。
+        let folder = install_target(&item, &self.installed);
         let pending_key = install_key(&item);
         let key = skill_task_key(&folder);
-        if self.is_installed(&folder) {
+        if self.is_installed(&item) {
             Self::report_to_panel(
                 &self.panel,
                 format!("{folder} 已安装，未覆盖"),
@@ -275,8 +283,8 @@ impl SkillSearchView {
             });
             let _ = this.update(cx, |this, cx| {
                 this.pending.remove(&pending_key);
-                if let Ok(installed) = &result {
-                    this.installed.push(installed.folder.clone());
+                if let Ok(installed) = result {
+                    this.installed.push(installed);
                 }
                 this.refresh_table(cx);
                 cx.notify();

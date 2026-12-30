@@ -164,12 +164,9 @@ impl AgentSkillPanel {
 
     /// 打开「在线安装」弹窗：搜索、浏览与安装都在弹窗内完成。
     pub(crate) fn open_search_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // 已安装目录名在面板上下文里取快照：弹窗视图不能反读正在更新的面板实体。
-        let installed = self
-            .installed
-            .iter()
-            .map(|skill| skill.folder.clone())
-            .collect::<Vec<_>>();
+        // 已安装列表在面板上下文里取快照：弹窗视图不能反读正在更新的面板实体。
+        // 传完整条目而不只是目录名——同名 skill 来自不同仓库时要按来源区分。
+        let installed = self.installed.clone();
         let panel = cx.weak_entity();
         let tasks = self.tasks.clone();
         let view = cx.new(|cx| search::SkillSearchView::new(panel, tasks, installed, window, cx));

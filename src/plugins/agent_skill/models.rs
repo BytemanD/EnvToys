@@ -31,6 +31,56 @@ impl SkillSearchItem {
             &self.name
         }
     }
+
+    /// 来源仓库的 owner 段，用于同名 skill 的目录区分。
+    pub fn owner(&self) -> &str {
+        self.source.split('/').next().unwrap_or_default()
+    }
+}
+
+/// 安装目标目录名：同名 skill 可能来自不同仓库。
+///
+/// 目录名空闲时直接用目录名；已被同一来源占用时仍是目录名（表示已安装）；
+/// 被其他来源或用户手工放的目录占用时退化为 `<目录>-<owner>`，避免覆盖别人的内容。
+pub fn install_target(item: &SkillSearchItem, installed: &[InstalledSkill]) -> String {
+    let base = item.folder_name();
+    let occupant = installed
+        .iter()
+        .find(|skill| skill.folder.eq_ignore_ascii_case(base));
+    match occupant {
+        Some(skill)
+            if skill
+                .source
+                .as_deref()
+                .is_some_and(|source| source.eq_ignore_ascii_case(&item.source)) =>
+        {
+            base.to_string()
+        }
+        Some(_) => format!("{base}-{}", item.owner()),
+        None => base.to_string(),
+    }
+}
+
+/// 把安装量换算成紧凑单位：`999` / `1.2K` / `12K` / `1.5M`。
+///
+/// 换算、进位与单位由 `human_format` 负责，这里只决定两件事：
+/// 后缀用大写的 `K` / `M`，以及保留几位小数——单位内数值小于 10 时留一位（`1.2K`），
+/// 否则取整（`12K`），避免出现 `12.3K` 这种过长的数字。
+pub fn format_installs(installs: u64) -> String {
+    // 只有「1.x 千 / 1.x 兆」这种有零头的小数才显示 1 位，其余取整，列宽才不跳。
+    let has_fraction = ((1_000..10_000).contains(&installs) && installs % 1_000 != 0)
+        || ((1_000_000..10_000_000).contains(&installs) && installs % 1_000_000 != 0);
+    let decimals = if has_fraction { 1 } else { 0 };
+
+    let mut scales = human_format::Scales::new();
+    scales.with_suffixes(vec!["", "K", "M", "G"]);
+
+    let mut formatter = human_format::Formatter::new();
+    formatter
+        .with_scales(scales)
+        .with_separator("")
+        .with_decimals(decimals);
+    formatter.format(installs as f64)
 }
 
 /// skills.sh `/api/search` 响应。
@@ -147,4 +197,56 @@ pub fn safe_folder_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_target_disambiguates_same_folder_from_other_source() {
+        let anthropic = SkillSearchItem {
+            id: "anthropics/skills/pdf".into(),
+            source: "anthropics/skills".into(),
+            skill_id: "pdf".into(),
+            name: "pdf".into(),
+            installs: 1,
+        };
+        let openai = SkillSearchItem {
+            id: "openai/skills/pdf".into(),
+            source: "openai/skills".into(),
+            skill_id: "pdf".into(),
+            name: "pdf".into(),
+            installs: 1,
+        };
+        let installed = |folder: &str, source: Option<&str>| InstalledSkill {
+            folder: folder.to_string(),
+            name: folder.to_string(),
+            description: String::new(),
+            path: PathBuf::new(),
+            source: source.map(str::to_string),
+            installed_at: None,
+        };
+
+        // 目录空闲：直接用目录名。
+        assert_eq!(install_target(&anthropic, &[]), "pdf");
+        // 同一来源已装：仍是目录名，调用方据此判定「已安装」。
+        assert_eq!(install_target(&anthropic, &[installed("pdf", Some("anthropics/skills"))]), "pdf");
+        // 别的来源先占了目录：退化为「目录-owner」，两个都装得下。
+        assert_eq!(install_target(&openai, &[installed("pdf", Some("anthropics/skills"))]), "pdf-openai");
+        // 用户手工放的目录（没有来源信息）同样不覆盖。
+        assert_eq!(install_target(&openai, &[installed("pdf", None)]), "pdf-openai");
+    }
+
+    #[test]
+    fn installs_use_compact_units() {
+        assert_eq!(format_installs(0), "0");
+        assert_eq!(format_installs(999), "999");
+        assert_eq!(format_installs(1_000), "1K");
+        assert_eq!(format_installs(1_200), "1.2K");
+        assert_eq!(format_installs(12_345), "12K");
+        assert_eq!(format_installs(1_000_000), "1M");
+        assert_eq!(format_installs(1_500_000), "1.5M");
+        assert_eq!(format_installs(12_000_000), "12M");
+    }
 }
