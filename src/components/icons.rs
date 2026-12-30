@@ -35,12 +35,21 @@ pub fn app_logo(cx: &App, width: f32) -> impl IntoElement {
         .h(px(width * 256. / 720.))
 }
 
+/// 侧栏与列表用无色版本，跟随主题前景色；品牌色版只给面板头部这类大图标用。
 pub fn icon_github() -> Icon {
-    Icon::default().text_color(rgb(0x4493f8)).data(BRAND_GITHUB)
+    Icon::default().data(BRAND_GITHUB)
+}
+
+pub fn icon_github_with_color() -> Icon {
+    icon_github().text_color(rgb(0x4493f8))
 }
 
 pub fn icon_python() -> Icon {
-    Icon::default().text_color(rgb(0x3776AB)).data(BRAND_PYTHON)
+    Icon::default().data(BRAND_PYTHON)
+}
+
+pub fn icon_python_with_color() -> Icon {
+    icon_python().text_color(rgb(0x3776AB))
 }
 
 pub fn icon_openjdk() -> Icon {
@@ -48,16 +57,28 @@ pub fn icon_openjdk() -> Icon {
 }
 
 pub fn icon_nacos() -> Icon {
-    Icon::default().text_color(rgb(0x4190ff)).data(BRAND_NACOS)
+    Icon::default().data(BRAND_NACOS)
+}
+
+pub fn icon_nacos_with_color() -> Icon {
+    icon_nacos().text_color(rgb(0x4190ff))
 }
 
 pub fn icon_mysql() -> Icon {
-    Icon::default().text_color(rgb(0x4479A1)).data(BRAND_MYSQL)
+    Icon::default().data(BRAND_MYSQL)
 }
 
-/// Redis 模块图标（Redis 品牌红 + 数据库字形）。
+pub fn icon_mysql_with_color() -> Icon {
+    icon_mysql().text_color(rgb(0x4479A1))
+}
+
+/// Redis 模块图标（数据库字形），品牌红只在 `_with_color` 版本出现。
 pub fn icon_redis() -> Icon {
-    Icon::new(IconName::Database).text_color(rgb(0xDC382D))
+    Icon::new(IconName::Database)
+}
+
+pub fn icon_redis_with_color() -> Icon {
+    icon_redis().text_color(rgb(0xDC382D))
 }
 
 // 设置页分组图标
@@ -160,13 +181,15 @@ pub fn icon_filter() -> Icon {
     Icon::new(IconName::Funnel)
 }
 pub fn icon_mysql_pure() -> Icon {
-    Icon::default()
-        .text_color(rgb(0x00546b))
-        .data(BRAND_MYSQL_PURE)
+    Icon::default().data(BRAND_MYSQL_PURE)
 }
 
 pub fn icon_java() -> Icon {
-    Icon::default().text_color(rgb(0x5382A1)).data(BRAND_JAVA)
+    Icon::default().data(BRAND_JAVA)
+}
+
+pub fn icon_java_with_color() -> Icon {
+    icon_java().text_color(rgb(0x5382A1))
 }
 
 pub fn icon_maven() -> Icon {

@@ -507,6 +507,7 @@ impl Workbench {
                             .as_ref()
                             .map(|panel| panel.read(cx).active_tab())
                             .unwrap_or(0);
+                        let java_icon = (meta.icon)();
                         let jdk_item = SidebarMenuItem::new("JDK")
                             .id("nav-jdk")
                             .active(selected && java_tab == 0)
@@ -522,7 +523,7 @@ impl Workbench {
                         menu = menu.child(
                             SidebarMenuItem::new(meta.name)
                                 .id(id)
-                                .icon((meta.icon)())
+                                .icon(java_icon)
                                 .active(selected && java_tab == 0)
                                 .default_open(true)
                                 .click_to_open(true)
@@ -533,9 +534,10 @@ impl Workbench {
                         );
                         continue;
                     }
+                    let nav_icon = (meta.icon)();
                     let mut item = SidebarMenuItem::new(meta.name)
                         .id(id)
-                        .icon((meta.icon)())
+                        .icon(nav_icon)
                         .active(selected)
                         .on_click(cx.listener(move |this, _, _, cx| this.select_plugin(id, cx)));
                     if !meta.built {
@@ -543,9 +545,11 @@ impl Workbench {
                             Tag::secondary().small().child(div().child("占位"))
                         });
                     }
-                    menu = menu.child(item);
+                    menu = menu.child(item.p(px(4.)));
                 }
-                SidebarGroup::new(label).child(menu)
+                SidebarGroup::new(label).child(
+                    menu.bg(cx.theme().group_box).rounded_md()
+                )
             })
             .collect();
 
@@ -555,7 +559,9 @@ impl Workbench {
             .icon(icons::icon_history())
             .active(self.show_history)
             .on_click(cx.listener(|this, _, window, cx| this.open_history(window, cx)));
-        groups.push(SidebarGroup::new("系统").child(SidebarMenu::new().child(history_item)));
+        groups.push(SidebarGroup::new("系统").child(SidebarMenu::new().child(
+            history_item.bg(cx.theme().group_box).rounded_md()
+        )));
 
         let settings_item = SidebarMenuItem::new("设置")
             .id("nav-settings")
@@ -743,13 +749,13 @@ impl Workbench {
             .child(div().flex_1())
             .child(
                 h_flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .gap(px(6.))
-                .when(busy, |this| this.child(Spinner::new().small()))
-                .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(color))
-                .child(status_entry),
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(6.))
+                    .when(busy, |this| this.child(Spinner::new().small()))
+                    .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(color))
+                    .child(status_entry),
             )
             .child(div().flex_1())
             .child(

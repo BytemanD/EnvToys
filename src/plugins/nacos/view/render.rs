@@ -8,6 +8,7 @@ use super::*;
 impl Render for NacosPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         Panel::new("nacos-panel", "Nacos", "离线 zip 部署 · WinSW 服务管理 · 多版本共存")
+            .icon(icons::icon_nacos_with_color().size(px(40.)))
             .stat(
                 StatisticCard::new("实例", self.instances.len().to_string())
                     .unit("个")

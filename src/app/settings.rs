@@ -503,7 +503,7 @@ impl Render for SettingsPanel {
                                             .flex()
                                             .items_center()
                                             .gap(px(SPACE_2))
-                                            .child(icons::icon_github().large())
+                                            .child(icons::icon_github_with_color().large())
                                             .child(muted("github.com/byteman/EnvToys")),
                                     )
                                     .child(

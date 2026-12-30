@@ -23,7 +23,7 @@ impl RedisPanel {
             "Redis 管理",
             "双来源可选 · WinSW 服务托管 · 多版本 / 多端口并存",
         )
-        .icon(icons::icon_redis().size(px(40.)))
+        .icon(icons::icon_redis_with_color().size(px(40.)))
         .stat(
             StatisticCard::new("实例", self.instances.len().to_string())
                 .unit("个")

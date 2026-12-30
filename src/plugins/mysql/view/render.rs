@@ -16,7 +16,7 @@ impl MysqlPanel {
             "MySQL 管理",
             "本地 zip / 在线目录部署 · WinSW 服务管理 · 多版本并存",
         )
-        .icon(icons::icon_mysql().size(px(40.)))
+        .icon(icons::icon_mysql_with_color().size(px(40.)))
         .stat(
             StatisticCard::new("实例", self.instances.len().to_string())
                 .unit("个")
