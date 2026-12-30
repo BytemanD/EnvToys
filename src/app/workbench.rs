@@ -48,6 +48,7 @@ use crate::plugins::java::JavaPanel;
 use crate::plugins::mysql::view::MysqlPanel;
 use crate::plugins::nacos::view::NacosPanel;
 use crate::plugins::pip::view::PipPanel;
+use crate::plugins::redis::view::RedisPanel;
 use crate::plugins::registry;
 
 /// 工作台主视图。
@@ -60,6 +61,7 @@ pub struct Workbench {
     nacos: Option<Entity<NacosPanel>>,
     java: Option<Entity<JavaPanel>>,
     mysql: Option<Entity<MysqlPanel>>,
+    redis: Option<Entity<RedisPanel>>,
     agent_skill: Option<Entity<AgentSkillPanel>>,
     /// 应用级后台任务中心：全局状态栏与任务浮层都读它。
     tasks: Entity<TaskCenter>,
@@ -119,6 +121,7 @@ impl Workbench {
             nacos: None,
             java: None,
             mysql: None,
+            redis: None,
             agent_skill: None,
             tasks,
             running_tasks,
@@ -222,6 +225,11 @@ impl Workbench {
             }
             "mysql" => {
                 if let Some(panel) = &self.mysql {
+                    panel.update(cx, |panel, cx| panel.refresh_current(cx));
+                }
+            }
+            "redis" => {
+                if let Some(panel) = &self.redis {
                     panel.update(cx, |panel, cx| panel.refresh_current(cx));
                 }
             }
@@ -600,6 +608,15 @@ impl Workbench {
                 }
                 self.mysql.as_ref().unwrap().clone().into_any_element()
             }
+            "redis" => {
+                if self.redis.is_none() {
+                    let tasks = self.tasks.clone();
+                    let panel = cx.new(|cx| RedisPanel::new(tasks, window, cx));
+                    cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+                    self.redis = Some(panel);
+                }
+                self.redis.as_ref().unwrap().clone().into_any_element()
+            }
             "agent-skill" => {
                 if self.agent_skill.is_none() {
                     let tasks = self.tasks.clone();
@@ -660,6 +677,10 @@ impl Workbench {
                 .map(|panel| panel.read(cx).status_snapshot(cx)),
             "mysql" => self
                 .mysql
+                .as_ref()
+                .map(|panel| panel.read(cx).status_snapshot()),
+            "redis" => self
+                .redis
                 .as_ref()
                 .map(|panel| panel.read(cx).status_snapshot()),
             "agent-skill" => self

@@ -55,6 +55,11 @@ pub fn icon_mysql() -> Icon {
     Icon::default().text_color(rgb(0x4479A1)).data(BRAND_MYSQL)
 }
 
+/// Redis 模块图标（Redis 品牌红 + 数据库字形）。
+pub fn icon_redis() -> Icon {
+    Icon::new(IconName::Database).text_color(rgb(0xDC382D))
+}
+
 // 设置页分组图标
 pub fn icon_appearance() -> Icon {
     Icon::new(IconName::Palette)

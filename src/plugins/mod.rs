@@ -3,6 +3,7 @@ pub mod java;
 pub mod mysql;
 pub mod nacos;
 pub mod pip;
+pub mod redis;
 
 use crate::{
     components::icons,
@@ -48,6 +49,15 @@ pub fn registry() -> Vec<PluginMeta> {
             icon: || icons::icon_mysql_pure(),
             group: GROUP_STORAGE,
             order: 40,
+            built: true,
+        },
+        PluginMeta {
+            id: "redis",
+            name: "Redis",
+            description: "社区 zip / Memurai 双来源可选 · WinSW 服务管理",
+            icon: || icons::icon_redis(),
+            group: GROUP_STORAGE,
+            order: 50,
             built: true,
         },
         PluginMeta {
