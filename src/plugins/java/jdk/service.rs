@@ -264,7 +264,7 @@ impl JdkService {
             .and_then(|n| n.to_str())
             .unwrap_or("jdk")
             .to_ascii_lowercase();
-        let mut install = JdkInstall {
+        let install = JdkInstall {
             id,
             vendor: release.vendor.clone(),
             version,
@@ -278,10 +278,8 @@ impl JdkService {
             created_at: now_epoch_secs(),
         };
         self.store.upsert(&install)?;
-        if self.store.default_install().is_none() {
-            let _ = self.store.set_default(&install.id);
-            install.is_default = true;
-        }
+        // 安装不自动设默认：默认 JDK 与用户级 JAVA_HOME / PATH 必须由「设为默认」一并写入，
+        // 避免出现界面显示默认、终端却用不了的中间状态。
         tracing::info!(id = %install.id, java_home = %install.java_home, "jdk install: completed");
         Ok(install)
     }
@@ -307,7 +305,7 @@ impl JdkService {
             suffix += 1;
         }
         let path_text = java_home.to_string_lossy().to_string();
-        let mut install = JdkInstall {
+        let install = JdkInstall {
             id,
             vendor: "本机".to_string(),
             version,
@@ -321,10 +319,6 @@ impl JdkService {
             created_at: now_epoch_secs(),
         };
         self.store.upsert(&install)?;
-        if self.store.default_install().is_none() {
-            let _ = self.store.set_default(&install.id);
-            install.is_default = true;
-        }
         Ok(install)
     }
 
@@ -568,11 +562,15 @@ mod tests {
         let install = service.install(&release).expect("install");
         assert_eq!(install.major, 21);
         assert!(install.managed);
-        assert!(install.is_default);
+        // 安装不自动设默认，默认由「设为默认」显式指定并同步用户级 JAVA_HOME。
+        assert!(!install.is_default);
         assert_eq!(install.install_dir, root.join("temurin-jdk-21.0.1+1").to_string_lossy());
         assert!(Path::new(&install.java_home).join("bin").join(java_exe_name()).is_file());
-        assert_eq!(service.default_java_home().as_deref(), Some(install.java_home.as_str()));
+        assert_eq!(service.default_java_home(), None);
         assert!(!install.install_dir.contains("staging"));
+
+        service.set_default(&install.id).expect("set default");
+        assert_eq!(service.default_java_home().as_deref(), Some(install.java_home.as_str()));
 
         // 重复安装同一版本必须被拦截，且不产生第二份记录 / 目录。
         let second = service.install(&release);

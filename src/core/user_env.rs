@@ -14,10 +14,13 @@ use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, RegType};
 const ENV_KEY: &str = "Environment";
 const JAVA_HOME_VALUE: &str = "JAVA_HOME";
 const MAVEN_HOME_VALUE: &str = "MAVEN_HOME";
+const GOROOT_VALUE: &str = "GOROOT";
+const GOPROXY_VALUE: &str = "GOPROXY";
 const PATH_VALUE: &str = "Path";
 /// 追加到用户级 PATH 的条目；保持字面量，由系统在使用时展开。
 const JAVA_BIN_ENTRY: &str = "%JAVA_HOME%\\bin";
 const MAVEN_BIN_ENTRY: &str = "%MAVEN_HOME%\\bin";
+const GO_BIN_ENTRY: &str = "%GOROOT%\\bin";
 
 /// 一次写入的结果，供状态栏提示与排查。
 #[derive(Clone, Debug)]
@@ -89,16 +92,99 @@ pub fn read_maven_home() -> Option<String> {
 
 /// 没有默认 Maven 时清除用户级 `MAVEN_HOME`，保留 PATH 中的条目避免误伤其它配置。
 pub fn clear_maven_home() -> Result<(), String> {
+    delete_user_env_value(MAVEN_HOME_VALUE)
+}
+
+/// 写入用户级 `GOROOT`，并确保用户级 PATH 含 `%GOROOT%\bin`。
+///
+/// 与 JAVA_HOME 一致：只改当前用户，无需管理员权限；不碰系统级变量，也不改 `GOPATH` / `GOPROXY`。
+pub fn apply_goroot(goroot: &Path) -> Result<HomeEnvOutcome, String> {
+    apply_home_env(
+        GOROOT_VALUE,
+        GO_BIN_ENTRY,
+        goroot,
+        |dir| {
+            if !dir.join("bin").join(go_exe_name()).is_file() {
+                return Err(format!(
+                    "{} 下没有 {}，不是有效 GOROOT 目录",
+                    dir.display(),
+                    go_exe_name()
+                ));
+            }
+            Ok(())
+        },
+    )
+}
+
+/// 读取当前生效的用户级 `GOROOT`：优先注册表，回退到本进程环境变量。
+pub fn read_goroot() -> Option<String> {
+    read_home_env(GOROOT_VALUE)
+}
+
+/// 清除用户级 `GOROOT`，保留 PATH 中的条目避免误伤其它配置。
+pub fn clear_goroot() -> Result<(), String> {
+    delete_user_env_value(GOROOT_VALUE)
+}
+
+/// 读取当前生效的用户级 `GOPROXY`：优先注册表，回退到本进程环境变量。
+pub fn read_go_proxy() -> Option<String> {
+    read_home_env(GOPROXY_VALUE)
+}
+
+/// 写入用户级 `GOPROXY`（如 `https://goproxy.cn,direct`），只影响当前用户。
+pub fn apply_go_proxy(value: &str) -> Result<String, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err("GOPROXY 不能为空；如需恢复默认请点「清除」".to_string());
+    }
+    if !is_valid_go_proxy(trimmed) {
+        return Err("GOPROXY 格式不正确：应为逗号分隔的 http(s) 地址、direct 或 off".to_string());
+    }
     let key = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey_with_flags(ENV_KEY, KEY_READ | KEY_WRITE)
         .map_err(|err| format!("打开用户环境变量注册表失败：{err}"))?;
-    match key.delete_value(MAVEN_HOME_VALUE) {
+    key.set_raw_value(
+        GOPROXY_VALUE,
+        &encode_string(trimmed, RegType::REG_SZ),
+    )
+    .map_err(|err| format!("写入用户级 GOPROXY 失败：{err}"))?;
+    broadcast_environment_change();
+    Ok(trimmed.to_string())
+}
+
+/// 清除用户级 `GOPROXY`，让 Go 回到默认（`https://proxy.golang.org,direct`）。
+pub fn clear_go_proxy() -> Result<(), String> {
+    delete_user_env_value(GOPROXY_VALUE)
+}
+
+fn go_exe_name() -> &'static str {
+    if cfg!(windows) { "go.exe" } else { "go" }
+}
+
+/// 校验 GOPROXY 语法：逗号分隔，每段只能是 `direct`、`off` 或 http(s) URL。
+fn is_valid_go_proxy(value: &str) -> bool {
+    value
+        .split(',')
+        .map(str::trim)
+        .all(|item| {
+            item == "direct"
+                || item == "off"
+                || ((item.starts_with("https://") || item.starts_with("http://"))
+                    && !item.chars().any(char::is_whitespace))
+        })
+}
+
+fn delete_user_env_value(name: &'static str) -> Result<(), String> {
+    let key = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(ENV_KEY, KEY_READ | KEY_WRITE)
+        .map_err(|err| format!("打开用户环境变量注册表失败：{err}"))?;
+    match key.delete_value(name) {
         Ok(()) => {
             broadcast_environment_change();
             Ok(())
         }
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("清除用户级 MAVEN_HOME 失败：{err}")),
+        Err(err) => Err(format!("清除用户级 {name} 失败：{err}")),
     }
 }
 
@@ -160,6 +246,11 @@ fn read_home_env(name: &str) -> Option<String> {
 /// 服务部署（Nacos WinSW XML）用它在用户没显式配置 JDK 时兜底。
 pub fn read_java_home() -> Option<String> {
     read_home_env(JAVA_HOME_VALUE)
+}
+
+/// 没有默认 JDK 时清除用户级 `JAVA_HOME`，保留 PATH 中的条目避免误伤其它配置。
+pub fn clear_java_home() -> Result<(), String> {
+    delete_user_env_value(JAVA_HOME_VALUE)
 }
 
 fn read_path(key: &RegKey) -> Result<String, String> {    match key.get_raw_value(PATH_VALUE) {
@@ -255,6 +346,20 @@ mod tests {
         assert!(contains_entry(r"C:\tools;%MAVEN_HOME%\bin", MAVEN_BIN_ENTRY));
         assert!(contains_entry(r"%maven_home%/bin/;C:\tools", MAVEN_BIN_ENTRY));
         assert!(!contains_entry(r"C:\tools;%MAVEN_HOME%\boot", MAVEN_BIN_ENTRY));
+        assert!(contains_entry(r"C:\tools;%GOROOT%\bin", GO_BIN_ENTRY));
+        assert!(contains_entry(r"%goroot%/bin/;C:\tools", GO_BIN_ENTRY));
+        assert!(!contains_entry(r"C:\tools;%GOROOT%\pkg", GO_BIN_ENTRY));
+    }
+
+    #[test]
+    fn go_proxy_validation_allows_urls_direct_and_off() {
+        assert!(is_valid_go_proxy("https://goproxy.cn,direct"));
+        assert!(is_valid_go_proxy("direct"));
+        assert!(is_valid_go_proxy("off"));
+        assert!(!is_valid_go_proxy(""));
+        assert!(!is_valid_go_proxy("ftp://example.com"));
+        assert!(!is_valid_go_proxy("https://goproxy.cn;evil"));
+        assert!(!is_valid_go_proxy("https://goproxy.cn, bad url"));
     }
 
     #[test]

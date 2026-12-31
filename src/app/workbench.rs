@@ -44,10 +44,12 @@ use crate::core::paths::AppPaths;
 use crate::core::plugin::{GROUP_AI, GROUP_MIDDLEWARE, GROUP_RUNTIME, GROUP_STORAGE, PluginMeta};
 use crate::core::task_center::TaskCenter;
 use crate::plugins::agent_skill::view::AgentSkillPanel;
+use crate::plugins::go::view::GoPanel;
 use crate::plugins::java::JavaPanel;
 use crate::plugins::mysql::view::MysqlPanel;
 use crate::plugins::nacos::view::NacosPanel;
 use crate::plugins::pip::view::PipPanel;
+use crate::plugins::rabbitmq::view::RabbitPanel;
 use crate::plugins::redis::view::RedisPanel;
 use crate::plugins::registry;
 
@@ -59,9 +61,11 @@ pub struct Workbench {
     pip: Entity<PipPanel>,
     /// 其余模块首次切换到时再创建，避免启动时并行执行磁盘/网络扫描。
     nacos: Option<Entity<NacosPanel>>,
+    go: Option<Entity<GoPanel>>,
     java: Option<Entity<JavaPanel>>,
     mysql: Option<Entity<MysqlPanel>>,
     redis: Option<Entity<RedisPanel>>,
+    rabbitmq: Option<Entity<RabbitPanel>>,
     agent_skill: Option<Entity<AgentSkillPanel>>,
     /// 应用级后台任务中心：全局状态栏与任务浮层都读它。
     tasks: Entity<TaskCenter>,
@@ -120,9 +124,11 @@ impl Workbench {
             show_history: false,
             pip,
             nacos: None,
+            go: None,
             java: None,
             mysql: None,
             redis: None,
+            rabbitmq: None,
             agent_skill: None,
             tasks,
             running_tasks,
@@ -220,6 +226,11 @@ impl Workbench {
                     panel.update(cx, |panel, cx| panel.refresh_quiet(cx));
                 }
             }
+            "go" => {
+                if let Some(panel) = &self.go {
+                    panel.update(cx, |panel, cx| panel.refresh_current(cx));
+                }
+            }
             "jdk" | "maven" => {
                 if let Some(panel) = &self.java {
                     panel.update(cx, |panel, cx| panel.refresh_current(cx));
@@ -232,6 +243,11 @@ impl Workbench {
             }
             "redis" => {
                 if let Some(panel) = &self.redis {
+                    panel.update(cx, |panel, cx| panel.refresh_current(cx));
+                }
+            }
+            "rabbitmq" => {
+                if let Some(panel) = &self.rabbitmq {
                     panel.update(cx, |panel, cx| panel.refresh_current(cx));
                 }
             }
@@ -601,6 +617,15 @@ impl Workbench {
                 }
                 self.nacos.as_ref().unwrap().clone().into_any_element()
             }
+            "go" => {
+                if self.go.is_none() {
+                    let tasks = self.tasks.clone();
+                    let panel = cx.new(move |cx| GoPanel::new(tasks, window, cx));
+                    cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+                    self.go = Some(panel);
+                }
+                self.go.as_ref().unwrap().clone().into_any_element()
+            }
             "jdk" => {
                 if self.java.is_none() {
                     let tasks = self.tasks.clone();
@@ -627,6 +652,15 @@ impl Workbench {
                     self.redis = Some(panel);
                 }
                 self.redis.as_ref().unwrap().clone().into_any_element()
+            }
+            "rabbitmq" => {
+                if self.rabbitmq.is_none() {
+                    let tasks = self.tasks.clone();
+                    let panel = cx.new(|cx| RabbitPanel::new(tasks, window, cx));
+                    cx.observe(&panel, |_, _, cx| cx.notify()).detach();
+                    self.rabbitmq = Some(panel);
+                }
+                self.rabbitmq.as_ref().unwrap().clone().into_any_element()
             }
             "agent-skill" => {
                 if self.agent_skill.is_none() {
@@ -682,6 +716,7 @@ impl Workbench {
                 .nacos
                 .as_ref()
                 .map(|panel| panel.read(cx).status_snapshot()),
+            "go" => self.go.as_ref().map(|panel| panel.read(cx).status_snapshot()),
             "jdk" => self
                 .java
                 .as_ref()
@@ -692,6 +727,10 @@ impl Workbench {
                 .map(|panel| panel.read(cx).status_snapshot()),
             "redis" => self
                 .redis
+                .as_ref()
+                .map(|panel| panel.read(cx).status_snapshot()),
+            "rabbitmq" => self
+                .rabbitmq
                 .as_ref()
                 .map(|panel| panel.read(cx).status_snapshot()),
             "agent-skill" => self

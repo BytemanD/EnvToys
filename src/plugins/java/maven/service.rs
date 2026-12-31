@@ -213,7 +213,7 @@ impl MavenService {
             .and_then(|n| n.to_str())
             .unwrap_or("maven")
             .to_ascii_lowercase();
-        let mut install = MavenInstall {
+        let install = MavenInstall {
             id,
             version,
             family,
@@ -226,10 +226,7 @@ impl MavenService {
             created_at: now_epoch_secs(),
         };
         self.store.upsert(&install)?;
-        if self.store.default_install().is_none() {
-            let _ = self.store.set_default(&install.id);
-            install.is_default = true;
-        }
+        // 安装不自动设默认：默认 Maven 与用户级 MAVEN_HOME / PATH 由「设为默认」一并写入。
         tracing::info!(id = %install.id, maven_home = %install.maven_home, "maven install: completed");
         Ok(install)
     }
@@ -257,7 +254,7 @@ impl MavenService {
             suffix += 1;
         }
         let path_text = maven_home.to_string_lossy().to_string();
-        let mut install = MavenInstall {
+        let install = MavenInstall {
             id,
             version,
             family,
@@ -270,10 +267,6 @@ impl MavenService {
             created_at: now_epoch_secs(),
         };
         self.store.upsert(&install)?;
-        if self.store.default_install().is_none() {
-            let _ = self.store.set_default(&install.id);
-            install.is_default = true;
-        }
         Ok(install)
     }
 
@@ -556,7 +549,8 @@ mod tests {
         assert_eq!(install.version, "3.9.16");
         assert_eq!(install.family, 3);
         assert!(install.managed);
-        assert!(install.is_default);
+        // 安装不自动设默认，默认由「设为默认」显式指定并同步用户级 MAVEN_HOME。
+        assert!(!install.is_default);
         assert!(Path::new(&install.maven_home).join("bin").join("mvn.cmd").is_file());
 
         service.write_settings("<settings/>\n").expect("write settings");

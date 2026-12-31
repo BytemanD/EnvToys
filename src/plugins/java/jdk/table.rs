@@ -170,6 +170,7 @@ impl JdkTableDelegate {
         let mut actions = h_flex().items_center().gap(px(SPACE_1));
         if row.installs.len() == 1 {
             let install = row.installs[0].clone();
+            // 安装不自动设默认，非默认行给出「设为默认」：默认 JDK 与用户级 JAVA_HOME / PATH 由它一并写入。
             if !install.is_default {
                 let weak_default = self.panel.clone();
                 let id_default = install.id.clone();

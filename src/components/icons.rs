@@ -12,12 +12,13 @@ use gpui_kit::prelude::*;
 use gpui_kit::px;
 use gpui_kit::*;
 
-use simpleicons_rs::{SIGITHUB, SIMYSQL, SIOPENJDK, SIPYTHON};
+use simpleicons_rs::{SIGITHUB, SIGO, SIMYSQL, SIOPENJDK, SIPYTHON};
 
 const BRAND_GITHUB: &[u8] = SIGITHUB.svg.as_bytes();
 const BRAND_PYTHON: &[u8] = SIPYTHON.svg.as_bytes();
 const BRAND_OPENJDK: &[u8] = SIOPENJDK.svg.as_bytes();
 const BRAND_MYSQL: &[u8] = SIMYSQL.svg.as_bytes();
+const BRAND_GO: &[u8] = SIGO.svg.as_bytes();
 
 const APP_LOGO: &[u8] = include_bytes!("../../logo/envtoys-horizontal.svg");
 
@@ -79,6 +80,24 @@ pub fn icon_redis() -> Icon {
 
 pub fn icon_redis_with_color() -> Icon {
     icon_redis().text_color(rgb(0xDC382D))
+}
+
+/// RabbitMQ 模块图标，品牌橙只在 `_with_color` 版本出现。
+pub fn icon_rabbitmq() -> Icon {
+    Icon::new(IconName::Rabbit)
+}
+
+pub fn icon_rabbitmq_with_color() -> Icon {
+    icon_rabbitmq().text_color(rgb(0xFF6600))
+}
+
+/// Go 模块图标，品牌蓝只在 `_with_color` 版本出现。
+pub fn icon_go() -> Icon {
+    Icon::default().data(BRAND_GO)
+}
+
+pub fn icon_go_with_color() -> Icon {
+    icon_go().text_color(rgb(0x00ADD8))
 }
 
 // 设置页分组图标

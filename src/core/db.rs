@@ -154,6 +154,23 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             created_at INTEGER NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS rabbitmq_instances (
+            service_id TEXT PRIMARY KEY,
+            version TEXT NOT NULL,
+            amqp_port INTEGER NOT NULL,
+            mgmt_port INTEGER NOT NULL,
+            dist_port INTEGER NOT NULL,
+            cookie TEXT NOT NULL DEFAULT '',
+            erlang_version TEXT NOT NULL DEFAULT '',
+            service_name TEXT NOT NULL,
+            install_dir TEXT NOT NULL,
+            xml_path TEXT NOT NULL,
+            source_archive TEXT NOT NULL DEFAULT '',
+            status_snapshot TEXT NOT NULL DEFAULT '',
+            status_detail TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS jdk_installs (
             id TEXT PRIMARY KEY,
             vendor TEXT NOT NULL,
@@ -176,6 +193,18 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
             maven_home TEXT NOT NULL,
             source_url TEXT NOT NULL DEFAULT '',
             sha512 TEXT NOT NULL DEFAULT '',
+            is_default INTEGER NOT NULL DEFAULT 0,
+            managed INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS go_installs (
+            id TEXT PRIMARY KEY,
+            version TEXT NOT NULL,
+            goroot TEXT NOT NULL,
+            install_dir TEXT NOT NULL,
+            source_url TEXT NOT NULL DEFAULT '',
+            sha256 TEXT NOT NULL DEFAULT '',
             is_default INTEGER NOT NULL DEFAULT 0,
             managed INTEGER NOT NULL DEFAULT 1,
             created_at INTEGER NOT NULL

@@ -1,8 +1,10 @@
 pub mod agent_skill;
+pub mod go;
 pub mod java;
 pub mod mysql;
 pub mod nacos;
 pub mod pip;
+pub mod rabbitmq;
 pub mod redis;
 
 use crate::{
@@ -22,6 +24,15 @@ pub fn registry() -> Vec<PluginMeta> {
             icon: || icons::icon_python(),
             group: GROUP_RUNTIME,
             order: 10,
+            built: true,
+        },
+        PluginMeta {
+            id: "go",
+            name: "Go",
+            description: "官方 zip 多版本安装 · 用户级 GOROOT / GOPROXY",
+            icon: || icons::icon_go(),
+            group: GROUP_RUNTIME,
+            order: 20,
             built: true,
         },
         PluginMeta {
@@ -58,6 +69,15 @@ pub fn registry() -> Vec<PluginMeta> {
             icon: || icons::icon_redis(),
             group: GROUP_STORAGE,
             order: 50,
+            built: true,
+        },
+        PluginMeta {
+            id: "rabbitmq",
+            name: "RabbitMQ",
+            description: "Erlang/OTP + 便携 zip · WinSW 直接托管 · 多实例隔离",
+            icon: || icons::icon_rabbitmq(),
+            group: GROUP_STORAGE,
+            order: 60,
             built: true,
         },
         PluginMeta {

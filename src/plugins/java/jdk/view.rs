@@ -24,6 +24,7 @@ use crate::components::typography::{caption, muted};
 use crate::components::view_switch::ListViewMode;
 use crate::components::icons;
 use crate::core::task_center::{TaskCenter, finish_task};
+use crate::core::user_env;
 use crate::plugins::java::jdk::feed;
 use crate::plugins::java::jdk::models::{
     JdkInstall, JdkRelease, compare_versions, is_same_version, parse_major,
@@ -682,12 +683,14 @@ impl JdkPanel {
         cx.notify();
         let tasks = self.tasks.clone();
         let service = self.service.clone();
+        let previous_default = service.default_java_home();
         let id = id.to_string();
         let id_label = id.clone();
+        let service_for_uninstall = service.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { service.uninstall(&id) })
+                .spawn(async move { service_for_uninstall.uninstall(&id) })
                 .await;
             let (ok, msg) = match &result {
                 Ok(()) => (true, "JDK 已卸载".to_string()),
@@ -702,7 +705,27 @@ impl JdkPanel {
                             "JDK", "卸载", &id_label, "JDK 已卸载",
                         );
                         this.refresh_installs(cx);
-                        this.settle();
+                        // 默认项被卸载后同步用户级 JAVA_HOME，避免继续指向已删除目录。
+                        let env_note = match service.apply_default_to_user_env() {
+                            Ok(outcome) => {
+                                format!("；用户级 JAVA_HOME 已更新为 {}", outcome.java_home)
+                            }
+                            Err(_) => {
+                                let same_as_removed = previous_default
+                                    .as_deref()
+                                    .zip(user_env::read_java_home().as_deref())
+                                    .is_some_and(|(a, b)| {
+                                        a.trim_end_matches(['\\', '/'])
+                                            .eq_ignore_ascii_case(b.trim_end_matches(['\\', '/']))
+                                    });
+                                if same_as_removed && user_env::clear_java_home().is_ok() {
+                                    "；已清除用户级 JAVA_HOME（已无默认 JDK）".to_string()
+                                } else {
+                                    String::new()
+                                }
+                            }
+                        };
+                        this.settle_to(format!("JDK 已卸载{env_note}"), StatusTone::Success);
                     }
                     Err(err) => {
                         crate::core::operation_log::record_failure(
