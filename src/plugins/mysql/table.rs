@@ -2,8 +2,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable, Sizable, StyledExt as _,
     button::{Button, ButtonVariants},
     h_flex,
-    menu::{DropdownMenu, PopupMenuItem},
-    spinner::Spinner,
+    menu::{DropdownMenu, PopupMenuItem},
     table::{Column, TableDelegate, TableState},
 };
 use gpui_kit::prelude::*;
@@ -133,7 +132,7 @@ impl MysqlTableDelegate {
                             .xsmall()
                             .label(if deploying { "部署中" } else { "下载并部署" })
                             .disabled(busy)
-                            .when(deploying, |b| b.child(Spinner::new().xsmall()))
+                            .loading(deploying)
                             .on_click(move |_event, window, cx| {
                                 if let Some(panel) = weak_install.upgrade() {
                                     let _ = panel.update(cx, |panel, cx| {

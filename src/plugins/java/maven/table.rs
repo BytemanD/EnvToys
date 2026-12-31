@@ -2,8 +2,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable, Sizable, StyledExt as _,
     button::{Button, ButtonVariants},
     h_flex,
-    menu::{DropdownMenu, PopupMenuItem},
-    spinner::Spinner,
+    menu::{DropdownMenu, PopupMenuItem},
     table::{Column, TableDelegate, TableState},
 };
 use gpui_kit::prelude::*;
@@ -145,7 +144,7 @@ impl MavenTableDelegate {
                             .xsmall()
                             .label(if installing { "安装中" } else { "安装" })
                             .disabled(busy)
-                            .when(installing, |b| b.child(Spinner::new().xsmall()))
+                            .loading(installing)
                             .on_click(move |_event, window, cx| {
                                 if let Some(panel) = weak_install.upgrade() {
                                     let _ = panel.update(cx, |panel, cx| {

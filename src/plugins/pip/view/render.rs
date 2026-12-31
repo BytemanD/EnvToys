@@ -1,7 +1,5 @@
 //! Pip 视图渲染：操作栏、环境选择与包表格。
 
-use gpui_kit::component::Sizable;
-
 use crate::components::design::{EmptyState, ListSkeleton, SPACE_2, SPACE_3, TopProgress, panel_toolbar};
 use crate::components::{Panel, StatisticCard};
 
@@ -97,7 +95,7 @@ impl PipPanel {
             .unwrap_or_else(|| "选择 Python 环境".to_string());
 
         let trigger = Button::new("env-selector")
-            .primary()
+            .secondary()
             .min_w(px(240.))
             .label(label)
             .disabled(self.envs.is_empty())
@@ -156,9 +154,7 @@ impl PipPanel {
                     .primary()
                     .label("安装")
                     .disabled(self.selected_env.is_none() || self.installing.is_some())
-                    .when(self.installing.is_some(), |this| {
-                        this.child(Spinner::new().xsmall())
-                    })
+                    .loading(self.installing.is_some())
                     .on_click(
                         cx.listener(|this, _, window, cx| this.open_install_dialog(window, cx)),
                     ),
@@ -168,9 +164,7 @@ impl PipPanel {
                     .ghost()
                     .label("升级")
                     .disabled(self.selected_package.is_none() || self.upgrading.is_some())
-                    .when(self.upgrading.is_some(), |this| {
-                        this.child(Spinner::new().xsmall())
-                    })
+                    .loading(self.upgrading.is_some())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_upgrade_dialog(window, cx);
                     })),
@@ -180,9 +174,7 @@ impl PipPanel {
                     .danger()
                     .label("卸载")
                     .disabled(self.selected_package.is_none() || self.installing.is_some())
-                    .when(self.installing.is_some(), |this| {
-                        this.child(Spinner::new().xsmall())
-                    })
+                    .loading(self.installing.is_some())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_uninstall_dialog(window, cx);
                     })),

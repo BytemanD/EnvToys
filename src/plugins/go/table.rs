@@ -8,7 +8,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     h_flex,
     menu::{DropdownMenu, PopupMenuItem},
-    spinner::Spinner,
     table::{Column, TableDelegate, TableState},
 };
 use gpui_kit::prelude::*;
@@ -147,7 +146,7 @@ impl GoTableDelegate {
                             .xsmall()
                             .label(if installing { "安装中" } else { "安装" })
                             .disabled(busy)
-                            .when(installing, |b| b.child(Spinner::new().xsmall()))
+                            .loading(installing)
                             .on_click(move |_event, window, cx| {
                                 if let Some(panel) = weak_install.upgrade() {
                                     let _ = panel.update(cx, |panel, cx| {

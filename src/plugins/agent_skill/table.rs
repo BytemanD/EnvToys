@@ -5,7 +5,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu, PopupMenuItem},
-    spinner::Spinner,
     table::{Column, TableDelegate, TableState},
 };
 use gpui_kit::prelude::*;
@@ -254,7 +253,7 @@ impl TableDelegate for OnlineTableDelegate {
                     .xsmall()
                     .label(if installing { "安装中" } else { "安装" })
                     .disabled(installing)
-                    .when(installing, |b| b.child(Spinner::new().xsmall()))
+                    .loading(installing)
                     .on_click(move |_event, window, cx| {
                         let item = item.clone();
                         if let Some(view) = weak.upgrade() {

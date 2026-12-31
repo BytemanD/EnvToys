@@ -5,7 +5,6 @@
 
 pub mod design;
 pub mod panel;
-pub mod section_card;
 pub mod icons;
 pub mod statistic;
 pub mod theme_toggle;
@@ -17,7 +16,6 @@ pub mod module_status;
 pub use design::{EmptyState, ListSkeleton, StatusBadge};
 pub use panel::Panel;
 pub use view_switch::{ListViewMode, list_view_switch};
-pub use section_card::SectionCard;
 pub use statistic::StatisticCard;
 pub use theme_toggle::theme_toggle;
 pub use module_status::ModuleStatus;

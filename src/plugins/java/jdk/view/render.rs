@@ -4,7 +4,7 @@
 //! 主版本筛选只在包含在线内容的视图下出现。
 
 use gpui_kit::component::alert::Alert;
-use gpui_kit::component::{Sizable, table::DataTable};
+use gpui_kit::component::table::DataTable;
 
 use crate::components::design::{EmptyState, ListSkeleton, SPACE_2, SPACE_3, TopProgress, panel_toolbar};
 
@@ -70,9 +70,7 @@ impl JdkPanel {
                     .icon(icons::icon_archive())
                     .label(if installing_zip { "安装中" } else { "离线安装" })
                     .disabled(busy)
-                    .when(installing_zip, |button| {
-                        button.child(Spinner::new().xsmall())
-                    })
+                    .loading(installing_zip)
                     .on_click(
                         cx.listener(|this, _, window, cx| this.open_install_zip_dialog(window, cx)),
                     ),
@@ -83,7 +81,7 @@ impl JdkPanel {
                     .icon(icons::icon_folder())
                     .label(if importing { "识别中" } else { "引用本机 JDK" })
                     .disabled(busy)
-                    .when(importing, |button| button.child(Spinner::new().xsmall()))
+                    .loading(importing)
                     .on_click(cx.listener(|this, _, window, cx| this.import_local(window, cx))),
             );
         if show_installed {

@@ -54,6 +54,7 @@ impl PipPanel {
                                         "查询可用版本"
                                     })
                                     .disabled(name_empty || version_busy)
+                                    .loading(version_busy)
                                     .on_click(move |_event, window, cx| {
                                         if let Some(this) = query_weak.upgrade() {
                                             this.update(cx, |this, cx| {
@@ -61,8 +62,7 @@ impl PipPanel {
                                             });
                                         }
                                     }),
-                            )
-                            .when(version_busy, |this| this.child(Spinner::new().xsmall())),
+                            ),
                     );
 
                     if let Some(err) = version_error {

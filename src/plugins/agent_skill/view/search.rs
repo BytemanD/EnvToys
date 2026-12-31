@@ -10,7 +10,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable, Sizable, WindowExt as _, button::{Button, ButtonVariants as _}, h_flex,
-    spinner::Spinner, v_flex,
+    v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Subscription, WeakEntity, Window, div, px};
@@ -340,7 +340,7 @@ impl SkillSearchView {
                     .small()
                     .label(if self.loading { "搜索中" } else { "搜索" })
                     .disabled(self.loading)
-                    .when(self.loading, |b| b.child(Spinner::new().xsmall()))
+                    .loading(self.loading)
                     .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
             )
             .child(

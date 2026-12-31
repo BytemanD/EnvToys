@@ -7,16 +7,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::component::empty::{
+    Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle,
+};
 use gpui_kit::component::toolbar::Toolbar;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable, StyledExt as _, h_flex, skeleton::Skeleton, spinner::Spinner,
-    status_bar::StatusBar, v_flex,
+    ActiveTheme as _, Sizable, StyledExt as _, h_flex, skeleton::Skeleton, spinner::Spinner, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, BoxShadow, Div, ElementId, FontFeatures, Hsla,
-    IntoElement, ParentElement, RenderOnce, SharedString, Stateful, Styled, Window, div, hsla, px,
-    relative,
+    IntoElement, ParentElement, RenderOnce, SharedString, Stateful, StyleRefinement, Styled, Window,
+    div, hsla, px, relative,
 };
 
 use crate::components::typography::{body, caption, muted};
@@ -124,6 +126,9 @@ impl RenderOnce for StatusBadge {
 }
 
 /// 空态：图标 + 标题 + 说明 + 可选操作槽，居中展示。
+///
+/// 结构基于原生 `Empty`，默认撑满所在区域；需要在有兄弟元素的布局里收缩时，
+/// 调用点直接链 `.flex_none()`（本类型实现了 `Styled`）。
 #[derive(IntoElement)]
 pub struct EmptyState {
     icon: Option<AnyElement>,
@@ -131,6 +136,7 @@ pub struct EmptyState {
     description: Option<SharedString>,
     action: Option<AnyElement>,
     compact: bool,
+    style: StyleRefinement,
 }
 
 impl EmptyState {
@@ -141,6 +147,7 @@ impl EmptyState {
             description: None,
             action: None,
             compact: false,
+            style: StyleRefinement::default(),
         }
     }
 
@@ -166,20 +173,39 @@ impl EmptyState {
     }
 }
 
+impl Styled for EmptyState {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
 impl RenderOnce for EmptyState {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        v_flex()
-            .w_full()
-            .items_center()
-            .justify_center()
-            .gap(px(SPACE_2))
+        // 结构交给原生 Empty（header 的 media/title/description 槽 + content 动作槽），
+        // 字号与紧凑间距仍按本项目 token 覆写，调用点不受影响。
+        // 原生默认只设了虚线样式和颜色、没设边框宽度，所以不加 `.border_1()` 就无边框。
+        // 背景用 group_box、并保留原生根节点的 flex_1 撑满所在区域。
+        let mut header = EmptyHeader::new();
+        if let Some(icon) = self.icon {
+            header = header.media(
+                EmptyMedia::new().child(div().text_color(cx.theme().muted_foreground).child(icon)),
+            );
+        }
+        header = header.title(EmptyTitle::new().child(body(self.title).font_medium()));
+        if let Some(description) = self.description {
+            header = header.description(EmptyDescription::new().child(muted(description)));
+        }
+
+        Empty::new()
+            .bg(cx.theme().group_box)
             .p(px(if self.compact { SPACE_3 } else { SPACE_6 }))
-            .when_some(self.icon, |this, icon| {
-                this.child(div().text_color(cx.theme().muted_foreground).child(icon))
+            .gap(px(SPACE_2))
+            .header(header)
+            .when_some(self.action, |this, action| {
+                this.content(EmptyContent::new().child(action))
             })
-            .child(body(self.title).font_medium())
-            .when_some(self.description, |this, desc| this.child(muted(desc)))
-            .when_some(self.action, |this, action| this.child(action))
+            // 调用点链上的样式最后覆盖，例如在带兄弟元素的布局里 `.flex_none()` 取消撑满。
+            .refine_style(&self.style)
     }
 }
 
@@ -295,35 +321,6 @@ impl StatusTone {
         }
     }
 }
-
-/// 各模块共用的底部状态栏：状态点、忙碌旋转指示与右侧计数信息。
-pub fn panel_status_bar(
-    status: impl Into<SharedString>,
-    tone: StatusTone,
-    busy: bool,
-    right: impl IntoElement,
-    cx: &App,
-) -> AnyElement {
-    let color = tone.color(cx);
-    div()
-        .h(px(30.))
-        .flex_shrink_0()
-        .child(
-            StatusBar::new()
-                .size_full()
-                .left(
-                    h_flex()
-                        .items_center()
-                        .gap(px(SPACE_2))
-                        .when(busy, |this| this.child(Spinner::new().xsmall()))
-                        .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(color))
-                        .child(muted(status).color(color)),
-                )
-                .right(right),
-        )
-        .into_any_element()
-}
-
 
 /// 面板操作栏：48px 高的无边框长卡片，用表面底色、轻投影与 1px 上亮下暗的
 /// inset 边缘光模拟玻璃质感，避免内部按钮的描边与外层边框叠成两层线。

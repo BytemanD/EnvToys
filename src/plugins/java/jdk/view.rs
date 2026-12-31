@@ -10,8 +10,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable, Sizable, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputState},
-    spinner::Spinner,
+    input::{Input, InputState},
     table::TableState,
     v_flex,
 };

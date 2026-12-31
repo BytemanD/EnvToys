@@ -53,9 +53,7 @@ impl NacosPanel {
                     .primary()
                     .label("部署")
                     .disabled(self.pending.is_some() || self.picked_zip.is_none())
-                    .when(self.pending.as_deref() == Some("__deploy__"), |this| {
-                        this.child(Spinner::new().xsmall())
-                    })
+                    .loading(self.pending.as_deref() == Some("__deploy__"))
                     .on_click(cx.listener(|this, _, window, cx| this.deploy(window, cx))),
             )
             .content(div().flex_1())

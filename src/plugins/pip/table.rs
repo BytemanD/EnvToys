@@ -7,8 +7,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
-    menu::{DropdownMenu, PopupMenuItem},
-    spinner::Spinner,
+    menu::{DropdownMenu, PopupMenuItem},
     table::{Column, TableDelegate, TableState},
 };
 use gpui_kit::prelude::*;
@@ -139,9 +138,7 @@ impl TableDelegate for PackageTableDelegate {
                                 .xsmall()
                                 .label(if upgrading_row { "升级中" } else { "升级" })
                                 .disabled(!upgradable || row_busy)
-                                .when(upgrading_row, |this| {
-                                    this.child(Spinner::new().small().color(theme.accent))
-                                })
+                                .loading(upgrading_row)
                                 .on_click(move |_event, window, cx| {
                                     if let Some(panel) = weak_upgrade.upgrade() {
                                         let _ = panel.update(cx, |panel, cx| {

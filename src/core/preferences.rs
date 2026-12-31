@@ -153,7 +153,7 @@ pub fn apply_accent(theme: &mut Theme, palette: &AccentPalette) {
     theme.colors.button_primary_hover = hover;
     theme.colors.button_primary_active = hover;
     // 侧栏选中项单独取这组颜色，不跟随 accent；同步后选中态与悬停态才和强调色一致。
-    theme.colors.sidebar_accent = accent;
+    theme.colors.sidebar_accent = accent.alpha(0.8);
     theme.colors.sidebar_accent_foreground = white;
 }
 

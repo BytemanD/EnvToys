@@ -8,13 +8,12 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{
-    Disableable, Sizable,
+    Disableable,
     alert::Alert,
     button::{Button, ButtonVariants as _},
     dialog::{DialogAction, DialogClose, DialogFooter},
     h_flex,
     input::{Input, InputEvent, InputState},
-    spinner::Spinner,
     table::{DataTable, TableEvent, TableState},
     v_flex,
 };

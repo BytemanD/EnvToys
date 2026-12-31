@@ -100,7 +100,7 @@ impl MysqlPanel {
                         "部署本地包"
                     })
                     .disabled(busy || self.picked_zip.is_none())
-                    .when(deploying, |b| b.child(Spinner::new().xsmall()))
+                    .loading(deploying)
                     .on_click(cx.listener(|this, _, window, cx| this.deploy(window, cx))),
             )
             .child(

@@ -15,8 +15,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::{DialogAction, DialogClose, DialogFooter},
     h_flex,
-    input::{Input, InputEvent, InputState},
-    spinner::Spinner,
+    input::{Input, InputEvent, InputState},
     table::TableState,
     v_flex,
 };
