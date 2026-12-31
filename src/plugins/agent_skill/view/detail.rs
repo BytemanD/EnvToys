@@ -1,14 +1,15 @@
 //! Agent Skill 详情弹窗与卸载确认弹窗。
 
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::description_list::{DescriptionItem, DescriptionList};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{ActiveTheme as _, Sizable, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Sizable, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Window, div, px};
+use gpui_kit::{AnyElement, Context, Window, px};
 
-use crate::components::design::{RADIUS_SM, SPACE_3};
+use crate::components::design::SPACE_3;
 use crate::components::typography::{caption, muted};
 use crate::plugins::agent_skill::models::InstalledSkill;
 use crate::plugins::agent_skill::table::source_label;
@@ -115,24 +116,15 @@ impl AgentSkillPanel {
             dialog
                 .title("确认卸载 Skill")
                 .width(px(460.))
-                .content(move |content, _window, cx| {
+                .content(move |content, _window, _cx| {
                     content
                         .gap(px(SPACE_3))
-                        .child(
-                            div()
-                                .px(px(SPACE_3))
-                                .py(px(8.))
-                                .rounded(px(RADIUS_SM))
-                                .bg(cx.theme().danger.opacity(0.10))
-                                .border_1()
-                                .border_color(cx.theme().danger.opacity(0.25))
-                                .child(
-                                    muted(format!(
-                                        "将删除 {display_content}（{folder_content}）的本地目录与锁文件记录，此操作不可恢复。"
-                                    ))
-                                    .color(cx.theme().danger),
-                                ),
-                        )
+                        .child(Alert::error(
+                            "agent-skill-uninstall-warning",
+                            format!(
+                                "将删除 {display_content}（{folder_content}）的本地目录与锁文件记录，此操作不可恢复。"
+                            ),
+                        ))
                         .child(muted(path_content.clone()))
                 })
                 .footer(

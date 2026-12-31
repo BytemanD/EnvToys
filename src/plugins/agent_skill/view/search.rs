@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::input::{AnyInputState, Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::table::{DataTable, TableState};
@@ -14,8 +15,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Subscription, WeakEntity, Window, div, px};
 
-use crate::components::design::{EmptyState, ListSkeleton, RADIUS_SM, SPACE_2, SPACE_3, StatusTone, TopProgress};
-use crate::components::typography::{caption, muted};
+use crate::components::design::{EmptyState, ListSkeleton, SPACE_2, SPACE_3, StatusTone, TopProgress};
+use crate::components::typography::caption;
 use crate::core::task_center::TaskCenter;
 use crate::core::operation_log;
 use crate::plugins::agent_skill::feed;
@@ -363,18 +364,11 @@ impl SkillSearchView {
         })
     }
 
-    fn render_results(&self, cx: &mut Context<Self>) -> AnyElement {
-        let banner = self.error.as_ref().map(|err| {
-            div()
-                .px(px(SPACE_3))
-                .py(px(SPACE_2))
-                .rounded(px(RADIUS_SM))
-                .bg(cx.theme().danger.opacity(0.10))
-                .border_1()
-                .border_color(cx.theme().danger.opacity(0.25))
-                .child(muted(err.clone()).color(cx.theme().danger))
-                .into_any_element()
-        });
+    fn render_results(&self, _cx: &mut Context<Self>) -> AnyElement {
+        let banner = self
+            .error
+            .as_ref()
+            .map(|err| Alert::error("agent-skill-search-error", err.clone()).into_any_element());
 
         let content: AnyElement = if self.loading && self.rows.is_empty() {
             div().py(px(SPACE_3)).child(ListSkeleton::new(4)).into_any_element()

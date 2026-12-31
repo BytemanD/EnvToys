@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable, Sizable,
+    Disableable, Sizable,
+    alert::Alert,
     button::{Button, ButtonVariants as _},
     dialog::{DialogAction, DialogClose, DialogFooter},
     h_flex,
@@ -21,7 +22,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Subscription, Window, div, px};
 
 use crate::components::design::{
-    EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, SharedRowSelection,
+    EmptyState, ListSkeleton, SPACE_1, SPACE_2, SPACE_3, SharedRowSelection,
     StatusTone, TopProgress, row_selection,
 };
 use crate::components::ModuleStatus;

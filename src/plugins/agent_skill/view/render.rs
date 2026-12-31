@@ -2,17 +2,16 @@
 //!
 //! 在线搜索不占面板表格：点「在线安装」在弹窗里完成搜索与安装。
 
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable, button::{Button, ButtonVariants as _}, h_flex,
+    Disableable, button::{Button, ButtonVariants as _}, h_flex,
     table::DataTable, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, div, px};
 
 use crate::components::StatisticCard;
-use crate::components::design::{
-    EmptyState, RADIUS_SM, SPACE_2, SPACE_3, panel_toolbar,
-};
+use crate::components::design::{EmptyState, SPACE_2, panel_toolbar};
 use crate::components::statistic::StatisticTone;
 use crate::components::typography::muted;
 use crate::components::{Panel, icons};
@@ -105,17 +104,10 @@ impl AgentSkillPanel {
     }
 
     fn render_list_card(&self, cx: &mut Context<Self>) -> AnyElement {
-        let error_banner = self.error.as_ref().map(|err| {
-            div()
-                .px(px(SPACE_3))
-                .py(px(SPACE_2))
-                .rounded(px(RADIUS_SM))
-                .bg(cx.theme().warning.opacity(0.10))
-                .border_1()
-                .border_color(cx.theme().warning.opacity(0.25))
-                .child(muted(err.clone()).color(cx.theme().warning))
-                .into_any_element()
-        });
+        let error_banner = self
+            .error
+            .as_ref()
+            .map(|err| Alert::warning("agent-skill-list-warning", err.clone()).into_any_element());
 
         let content: AnyElement = if self.installed.is_empty() {
             self.render_empty(cx)

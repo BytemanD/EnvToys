@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable,
+    Disableable,
+    alert::Alert,
     button::{Button, ButtonVariants as _},
     dialog::{DialogAction, DialogClose, DialogFooter},
     h_flex,
@@ -22,7 +23,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Entity, Subscription, Window, div, px};
 
-use crate::components::design::{SPACE_2, StatusTone};
+use crate::components::design::StatusTone;
 use crate::components::ModuleStatus;
 use crate::components::typography::label;
 use crate::components::view_switch::ListViewMode;

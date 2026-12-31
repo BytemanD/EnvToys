@@ -2,7 +2,7 @@
 
 use super::*;
 
-use crate::components::design::{RADIUS_SM, SPACE_2, SPACE_3};
+use crate::components::design::SPACE_3;
 use crate::components::typography::muted;
 
 impl PipPanel {
@@ -48,20 +48,14 @@ impl PipPanel {
             dialog
                 .title("确认升级包")
                 .width(px(440.))
-                .content(move |content, _window, cx| {
+                .content(move |content, _window, _cx| {
                     content.gap(px(SPACE_3))
-                        .child(
-                            div()
-                                .px(px(SPACE_3))
-                                .py(px(SPACE_2))
-                                .rounded(px(RADIUS_SM))
-                                .bg(cx.theme().accent.opacity(0.10))
-                                .border_1()
-                                .border_color(cx.theme().accent.opacity(0.25))
-                                .child(muted(format!(
-                                    "将把 {name_content} 从 {current_content} 升级到 {latest_content}。"
-                                )).color(cx.theme().foreground)),
-                        )
+                        .child(Alert::info(
+                            "pip-upgrade-notice",
+                            format!(
+                                "将把 {name_content} 从 {current_content} 升级到 {latest_content}。"
+                            ),
+                        ))
                         .child(muted(format!("环境：{env_name_content}")))
                 })
                 .footer(
@@ -121,20 +115,12 @@ impl PipPanel {
             dialog
                 .title("确认卸载包")
                 .width(px(440.))
-                .content(move |content, _window, cx| {
+                .content(move |content, _window, _cx| {
                     content.gap(px(SPACE_3))
-                        .child(
-                            div()
-                                .px(px(SPACE_3))
-                                .py(px(SPACE_2))
-                                .rounded(px(RADIUS_SM))
-                                .bg(cx.theme().danger.opacity(0.10))
-                                .border_1()
-                                .border_color(cx.theme().danger.opacity(0.25))
-                                .child(muted(format!(
-                                    "将卸载包 {name_content}（{version_content}），此操作不可恢复。"
-                                )).color(cx.theme().danger)),
-                        )
+                        .child(Alert::error(
+                            "pip-uninstall-warning",
+                            format!("将卸载包 {name_content}（{version_content}），此操作不可恢复。"),
+                        ))
                         .child(muted(format!("环境：{env_name_content}")))
                 })
                 .footer(

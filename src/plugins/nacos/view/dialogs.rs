@@ -55,20 +55,14 @@ impl NacosPanel {
             dialog
                 .title("确认删除实例")
                 .width(px(460.))
-                .content(move |content, _window, cx| {
+                .content(move |content, _window, _cx| {
                     content.gap(px(SPACE_3))
-                        .child(
-                            div()
-                                .px(px(SPACE_3))
-                                .py(px(SPACE_2))
-                                .rounded(px(RADIUS_SM))
-                                .bg(cx.theme().danger.opacity(0.10))
-                                .border_1()
-                                .border_color(cx.theme().danger.opacity(0.25))
-                                .child(muted(format!(
-                                    "将卸载服务 {service_id_content} 并删除本地部署目录，此操作不可恢复。"
-                                )).color(cx.theme().danger)),
-                        )
+                        .child(Alert::error(
+                            "nacos-delete-warning",
+                            format!(
+                                "将卸载服务 {service_id_content} 并删除本地部署目录，此操作不可恢复。"
+                            ),
+                        ))
                         .child(muted(install_dir_content.clone()))
                 })
                 .footer(

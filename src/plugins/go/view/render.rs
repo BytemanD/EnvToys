@@ -3,12 +3,12 @@
 //! 在线目录与本机归档共用一个 `DataTable`，行代理见 [`super::table`]；
 //! 工具栏提供离线 zip 安装、引用本机 Go、GOPROXY 快捷设置与手动刷新。
 
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::{Sizable, table::DataTable};
 
 use crate::components::design::{
     EmptyState, ListSkeleton, SPACE_2, SPACE_3, TopProgress, panel_toolbar,
 };
-use crate::components::typography::muted;
 use crate::components::view_switch::{ListViewMode, list_view_switch};
 use crate::components::{Panel, StatisticCard, icons};
 
@@ -127,10 +127,11 @@ impl GoPanel {
         {
             let err = self.catalog_error.clone().unwrap_or_default();
             Some(
-                div()
-                    .child(muted(format!("{err}（仍可从本地 zip 安装或引用本机 Go）"))
-                        .color(cx.theme().warning))
-                    .into_any_element(),
+                Alert::warning(
+                    "go-catalog-warning",
+                    format!("{err}（仍可从本地 zip 安装或引用本机 Go）"),
+                )
+                .into_any_element(),
             )
         } else {
             None

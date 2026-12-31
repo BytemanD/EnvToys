@@ -3,14 +3,15 @@
 
 use std::path::PathBuf;
 
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Sizable, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, Window, div, px};
 
-use crate::components::design::{RADIUS_SM, SPACE_2, SPACE_3};
+use crate::components::design::{SPACE_2, SPACE_3};
 use crate::components::typography::{caption, label, muted};
 use crate::core::task_center::TaskCenter;
 use crate::plugins::rabbitmq::config_service::RabbitConfig;
@@ -250,21 +251,14 @@ impl Render for RabbitDeployDialog {
                                     .checked(mode == DeployMode::Local),
                             ),
                     )
-                    .child(
-                        div()
-                            .px(px(SPACE_3))
-                            .py(px(SPACE_2))
-                            .rounded(px(RADIUS_SM))
-                            .bg(cx.theme().warning.opacity(0.10))
-                            .border_1()
-                            .border_color(cx.theme().warning.opacity(0.25))
-                            .child(muted(format!(
-                                "非官方安装器：首次在线下载或提供 Erlang/OTP {} 与 RabbitMQ {} 便携 zip，仅用于本机开发测试。",
-                                feed::ERLANG_VERSION,
-                                feed::RABBITMQ_VERSION
-                            ))
-                            .color(cx.theme().warning)),
-                    ),
+                    .child(Alert::warning(
+                        "rabbit-deploy-dialog-alert",
+                        format!(
+                            "非官方安装器：首次在线下载或提供 Erlang/OTP {} 与 RabbitMQ {} 便携 zip，仅用于本机开发测试。",
+                            feed::ERLANG_VERSION,
+                            feed::RABBITMQ_VERSION
+                        ),
+                    )),
             )
             .when(mode == DeployMode::Local, |this| {
                 this.child(
@@ -329,16 +323,7 @@ impl Render for RabbitDeployDialog {
                     ))),
             )
             .when_some(error, |this, err| {
-                this.child(
-                    div()
-                        .px(px(SPACE_3))
-                        .py(px(SPACE_2))
-                        .rounded(px(RADIUS_SM))
-                        .bg(cx.theme().danger.opacity(0.10))
-                        .border_1()
-                        .border_color(cx.theme().danger.opacity(0.25))
-                        .child(muted(err).color(cx.theme().danger)),
-                )
+                this.child(Alert::error("rabbit-deploy-error", err))
             })
             .child(muted(
                 "部署仅解包并生成 WinSW 服务配置与 rabbitmq.conf；不修改系统 PATH、不注册 Erlang 原生服务。",

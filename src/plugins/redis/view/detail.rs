@@ -1,12 +1,13 @@
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::description_list::{DescriptionItem, DescriptionList};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{ActiveTheme as _, Sizable, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Sizable, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, Window, div, px};
+use gpui_kit::{AnyElement, Context, Window, px};
 
-use crate::components::design::{RADIUS_SM, SPACE_2, SPACE_3};
+use crate::components::design::SPACE_3;
 use crate::components::typography::{caption, muted};
 use crate::core::paths::open_in_explorer;
 use crate::plugins::redis::models::RedisInstance;
@@ -171,24 +172,15 @@ impl RedisPanel {
             dialog
                 .title("确认删除 Redis 实例")
                 .width(px(460.))
-                .content(move |content, _window, cx| {
+                .content(move |content, _window, _cx| {
                     content
                         .gap(px(SPACE_3))
-                        .child(
-                            div()
-                                .px(px(SPACE_3))
-                                .py(px(SPACE_2))
-                                .rounded(px(RADIUS_SM))
-                                .bg(cx.theme().danger.opacity(0.10))
-                                .border_1()
-                                .border_color(cx.theme().danger.opacity(0.25))
-                                .child(
-                                    muted(format!(
-                                        "将卸载服务 {service_id_content} 并删除本地部署目录（含 data 数据），此操作不可恢复。"
-                                    ))
-                                    .color(cx.theme().danger),
-                                ),
-                        )
+                        .child(Alert::error(
+                            "redis-delete-warning",
+                            format!(
+                                "将卸载服务 {service_id_content} 并删除本地部署目录（含 data 数据），此操作不可恢复。"
+                            ),
+                        ))
                         .child(muted(install_dir_content.clone()))
                 })
                 .footer(

@@ -1,5 +1,5 @@
 use super::*;
-use crate::components::design::{RADIUS_SM, SPACE_3};
+use crate::components::design::SPACE_3;
 use crate::components::typography::{body, muted};
 
 impl MysqlPanel {
@@ -46,7 +46,7 @@ impl MysqlPanel {
             dialog
                 .title("确认下载并部署")
                 .width(px(460.))
-                .content(move |content, _window, cx| {
+                .content(move |content, _window, _cx| {
                     content
                         .gap(px(SPACE_3))
                         .child(body(format!("将下载 MySQL {version_content} 并部署为本地服务")))
@@ -54,16 +54,10 @@ impl MysqlPanel {
                             "• 文件：{name_content}\n• 端口：{port}（多版本服务须互不相同）\n• 来源：官方 CDN / 镜像，失败自动切换\n• 校验：{}",
                             if has_checksum { "SHA-256 校验（可用）" } else { "无 SHA-256 清单，不校验归档但仍校验内容" }
                         )))
-                        .child(
-                            div()
-                                .px(px(SPACE_3))
-                                .py(px(SPACE_2))
-                                .rounded(px(RADIUS_SM))
-                                .bg(cx.theme().warning.opacity(0.10))
-                                .border_1()
-                                .border_color(cx.theme().warning.opacity(0.25))
-                                .child(muted("会初始化 data 目录（root 初始无密码）并注册 WinSW 服务").color(cx.theme().warning)),
-                        )
+                        .child(Alert::warning(
+                            "mysql-online-deploy-warning",
+                            "会初始化 data 目录（root 初始无密码）并注册 WinSW 服务",
+                        ))
                 })
                 .footer(
                     DialogFooter::new()
@@ -112,21 +106,15 @@ impl MysqlPanel {
             dialog
                 .title("确认删除实例")
                 .width(px(460.))
-                .content(move |content, _window, cx| {
+                .content(move |content, _window, _cx| {
                     content
                         .gap(px(SPACE_3))
-                        .child(
-                            div()
-                                .px(px(SPACE_3))
-                                .py(px(SPACE_2))
-                                .rounded(px(RADIUS_SM))
-                                .bg(cx.theme().danger.opacity(0.10))
-                                .border_1()
-                                .border_color(cx.theme().danger.opacity(0.25))
-                                .child(muted(format!(
-                                    "将卸载服务 {service_id_content} 并删除本地部署目录（含 data 数据），此操作不可恢复。"
-                                )).color(cx.theme().danger)),
-                        )
+                        .child(Alert::error(
+                            "mysql-delete-warning",
+                            format!(
+                                "将卸载服务 {service_id_content} 并删除本地部署目录（含 data 数据），此操作不可恢复。"
+                            ),
+                        ))
                         .child(muted(install_dir_content.clone()))
                 })
                 .footer(

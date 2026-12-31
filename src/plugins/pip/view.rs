@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable, Sizable,
+    alert::Alert,
     button::{Button, ButtonVariants as _},
     description_list::{DescriptionItem, DescriptionList},
     dialog::{DialogAction, DialogClose, DialogFooter},

@@ -1,9 +1,10 @@
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::{Sizable, table::DataTable};
 
 use crate::components::design::{
-    EmptyState, ListSkeleton, RADIUS_SM, SPACE_1, SPACE_2, SPACE_3, TopProgress, panel_toolbar,
+    EmptyState, ListSkeleton, SPACE_1, SPACE_2, SPACE_3, TopProgress, panel_toolbar,
 };
-use crate::components::typography::{caption, muted};
+use crate::components::typography::caption;
 use crate::components::view_switch::{ListViewMode, list_view_switch};
 use crate::components::{Panel, StatisticCard, icons};
 
@@ -147,15 +148,11 @@ impl MysqlPanel {
         {
             let err = self.catalog_error.clone().unwrap_or_default();
             Some(
-                div()
-                    .px(px(SPACE_3))
-                    .py(px(SPACE_2))
-                    .rounded(px(RADIUS_SM))
-                    .bg(cx.theme().warning.opacity(0.10))
-                    .border_1()
-                    .border_color(cx.theme().warning.opacity(0.25))
-                    .child(muted(format!("{err}，可选择本地 zip 部署。")).color(cx.theme().warning))
-                    .into_any_element(),
+                Alert::warning(
+                    "mysql-catalog-warning",
+                    format!("{err}，可选择本地 zip 部署。"),
+                )
+                .into_any_element(),
             )
         } else {
             None
